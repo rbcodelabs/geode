@@ -50,6 +50,8 @@ test("artifact explorer open: board artifacts open board.canvas, no-board artifa
     await expect(window.locator(".canvas-node-artifact")).toHaveCount(1);
     expect(await boardLeaves()).toEqual([board]);
     expect(await artifactLeaves()).toBe(0);
+    // The tab is titled after the artifact, not the bare "board" basename.
+    await expect(window.locator('.workspace-tab-header[data-type="canvas"] .workspace-tab-header-inner-title')).toHaveText("boarded (board)");
     await closeAll();
 
     // 2. Expanding the folder (chevron) and clicking artifact.json / index.html opens the board too.

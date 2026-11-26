@@ -10,6 +10,7 @@ import { PromptModal, SuggestModal } from "../modals/modals";
 import { loadEmbedBlobUrl, resolveEmbed, type EmbedKind } from "../markdown/embed";
 import { isValidVaultFileDragPath, VAULT_FILE_DRAG_MIME } from "../file-drag";
 import { CanvasTouchGesture } from "../canvas/touch-gesture";
+import { resolveBoardTitle } from "../canvas/board-title";
 import { ArtifactCanvasLodPool, type ArtifactLodWebview } from "../canvas/artifact-lod-pool";
 
 const MIN_WIDTH = 80;
@@ -142,6 +143,8 @@ export class CanvasView implements View {
   file: TFile | null = null;
 
   private readonly titleEl: HTMLElement;
+  /** "<artifact title> (board)" for a Design Canvas board.canvas; null for ordinary canvases. */
+  private displayTitle: string | null = null;
   private readonly surfaceEl: HTMLElement;
   private readonly viewportEl: HTMLElement;
   private document: CanvasDocument = { nodes: [], edges: [] };
@@ -271,7 +274,7 @@ export class CanvasView implements View {
     this.updateTransform();
   }
 
-  getDisplayText(): string { return this.file?.basename ?? "Canvas"; }
+  getDisplayText(): string { return this.displayTitle ?? this.file?.basename ?? "Canvas"; }
   getIcon(): string { return "layout-dashboard"; }
   getFile(): TFile | null { return this.file; }
   /**
@@ -320,17 +323,21 @@ export class CanvasView implements View {
     // Navigation is transactional: validate before changing the live file,
     // title, recovery state, or history owned by this view.
     if (requireValid) parseCanvas(text);
+    const boardTitle = await resolveBoardTitle(file, this.app.vault);
+    token?.check();
     const changed = await this.changePresentations(this.document.nodes, () => {
       token?.check();
       this.file = file;
       this.conflictReadOnly = false;
       this.surfaceEl.inert = false;
       this.lastKnownText = null;
-      this.titleEl.textContent = file.basename;
+      this.displayTitle = boardTitle;
+      this.titleEl.textContent = boardTitle ?? file.basename;
       if (this.containerEl.classList.contains("canvas-embed-view")) this.containerEl.dataset.canvasPath = file.path;
       this.applyLoadedText(text, true);
     });
     if (!changed) throw new Error("Finish or recover the embedded Canvas editor before switching files.");
+    if (boardTitle) this.app.workspace?.findLeafForView?.(this)?.updateHeader();
   }
 
   /** Mount the real Canvas surface without its normal workspace-tab header. */
