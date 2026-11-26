@@ -57,4 +57,18 @@ describe("artifact watcher", () => {
     await writeFile(path.join(root, ".threads-design-notes", "a.txt"), "x");
     await until(() => changes.some((c) => c.startsWith(".threads-design-notes")));
   });
+
+  it("ignores the root-level board.canvas but still reports real page edits and nested board.canvas", async () => {
+    await mkdir(path.join(root, "screens"));
+    await mkdir(path.join(root, "sub"));
+    await sleep(100);
+    await writeFile(path.join(root, "board.canvas"), "{}");
+    await writeFile(path.join(root, "board.canvas"), '{"nodes":[]}');
+    await writeFile(path.join(root, "sub", "board.canvas"), "{}");
+    await writeFile(path.join(root, "screens", "home.html"), "x");
+    await writeFile(path.join(root, "app.js"), "x");
+    await until(() => ["sub/board.canvas", "screens/home.html", "app.js"].every((c) => changes.includes(c)));
+    await sleep(300);
+    expect(changes).not.toContain("board.canvas");
+  });
 });
