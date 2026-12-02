@@ -24,7 +24,7 @@ beforeEach(async () => {
   await writeFile(path.join(root, "index.html"), "v1");
   await symlink(path.join(root, ".threads-design"), path.join(root, "alias"));
   changes = [];
-  watcher = createArtifactWatcher(root, (eventPath) => changes.push(path.relative(root, eventPath)));
+  watcher = createArtifactWatcher(root, (eventPath) => changes.push(path.relative(root, eventPath).split(path.sep).join("/")));
   await watcher.ready;
 });
 afterEach(async () => {
@@ -57,4 +57,25 @@ describe("artifact watcher", () => {
     await writeFile(path.join(root, ".threads-design-notes", "a.txt"), "x");
     await until(() => changes.some((c) => c.startsWith(".threads-design-notes")));
   });
+
+  it("ignores the root-level board.canvas but still reports real page edits and nested board.canvas", async () => {
+    await mkdir(path.join(root, "screens"));
+    await mkdir(path.join(root, "sub"));
+    // Poll until ready: slower CI filesystems (macOS FSEvents, Windows) can miss or delay events for files
+    // written right after the watcher starts, so keep rewriting the files with new content until all arrive.
+    const expected = ["sub/board.canvas", "screens/home.html", "app.js"];
+    let round = 0;
+    const deadline = Date.now() + 20000;
+    while (!expected.every((c) => changes.includes(c))) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for watcher events; saw ${JSON.stringify(changes)}`);
+      round += 1;
+      await writeFile(path.join(root, "board.canvas"), `{"round":${round}}`);
+      await writeFile(path.join(root, "sub", "board.canvas"), `{"round":${round}}`);
+      await writeFile(path.join(root, "screens", "home.html"), `round ${round}`);
+      await writeFile(path.join(root, "app.js"), `round ${round}`);
+      await sleep(250);
+    }
+    await sleep(300);
+    expect(changes).not.toContain("board.canvas");
+  }, 30000);
 });

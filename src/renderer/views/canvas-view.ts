@@ -10,6 +10,7 @@ import { PromptModal, SuggestModal } from "../modals/modals";
 import { loadEmbedBlobUrl, resolveEmbed, type EmbedKind } from "../markdown/embed";
 import { isValidVaultFileDragPath, VAULT_FILE_DRAG_MIME } from "../file-drag";
 import { CanvasTouchGesture } from "../canvas/touch-gesture";
+import { resolveBoardTitle } from "../canvas/board-title";
 import { ArtifactCanvasLodPool, type ArtifactLodWebview } from "../canvas/artifact-lod-pool";
 
 const MIN_WIDTH = 80;
@@ -142,6 +143,8 @@ export class CanvasView implements View {
   file: TFile | null = null;
 
   private readonly titleEl: HTMLElement;
+  /** "<artifact title> (board)" for a Design Canvas board.canvas; null for ordinary canvases. */
+  private displayTitle: string | null = null;
   private readonly surfaceEl: HTMLElement;
   private readonly viewportEl: HTMLElement;
   private document: CanvasDocument = { nodes: [], edges: [] };
@@ -163,9 +166,11 @@ export class CanvasView implements View {
   private readonly pendingConversionNames = new Map<string, string>();
   private pendingHistory: "undo" | "redo" | null = null;
   private renderVersion = 0;
-  private readonly nodePresentations = new Map<string, { node: CanvasNode; signature: string; el: HTMLElement; version: number }>();
+  private readonly nodePresentations = new Map<string, { node: CanvasNode; signature: string; el: HTMLElement; version: number; colorKey?: string }>();
   private readonly presentationUrls = new Map<HTMLElement, Set<string>>();
   private edgesEl: SVGSVGElement | null = null;
+  private readonly edgeElements = new Map<string, { signature: string; els: Element[] }>();
+  private edgeOrderKey = "";
   private presentationChangeInProgress = false;
   private presentationRetirementFailed = false;
   private conflictGeneration = 0;
@@ -271,7 +276,7 @@ export class CanvasView implements View {
     this.updateTransform();
   }
 
-  getDisplayText(): string { return this.file?.basename ?? "Canvas"; }
+  getDisplayText(): string { return this.displayTitle ?? this.file?.basename ?? "Canvas"; }
   getIcon(): string { return "layout-dashboard"; }
   getFile(): TFile | null { return this.file; }
   /**
@@ -320,17 +325,21 @@ export class CanvasView implements View {
     // Navigation is transactional: validate before changing the live file,
     // title, recovery state, or history owned by this view.
     if (requireValid) parseCanvas(text);
+    const boardTitle = await resolveBoardTitle(file, this.app.vault);
+    token?.check();
     const changed = await this.changePresentations(this.document.nodes, () => {
       token?.check();
       this.file = file;
       this.conflictReadOnly = false;
       this.surfaceEl.inert = false;
       this.lastKnownText = null;
-      this.titleEl.textContent = file.basename;
+      this.displayTitle = boardTitle;
+      this.titleEl.textContent = boardTitle ?? file.basename;
       if (this.containerEl.classList.contains("canvas-embed-view")) this.containerEl.dataset.canvasPath = file.path;
       this.applyLoadedText(text, true);
     });
     if (!changed) throw new Error("Finish or recover the embedded Canvas editor before switching files.");
+    if (boardTitle) this.app.workspace?.findLeafForView?.(this)?.updateHeader();
   }
 
   /** Mount the real Canvas surface without its normal workspace-tab header. */
@@ -606,28 +615,7 @@ export class CanvasView implements View {
       this.retirePresentation(presentation.el);
       this.nodePresentations.delete(id);
     }
-    this.edgesEl?.remove();
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.classList.add("canvas-edges");
-    svg.setAttribute("viewBox", "-100000 -100000 200000 200000");
-    const defs = document.createElementNS(svg.namespaceURI, "defs");
-    const marker = document.createElementNS(svg.namespaceURI, "marker");
-    marker.setAttribute("id", "canvas-arrow");
-    marker.setAttribute("viewBox", "0 0 10 10");
-    marker.setAttribute("refX", "9");
-    marker.setAttribute("refY", "5");
-    marker.setAttribute("markerWidth", "7");
-    marker.setAttribute("markerHeight", "7");
-    marker.setAttribute("orient", "auto-start-reverse");
-    const arrow = document.createElementNS(svg.namespaceURI, "path");
-    arrow.setAttribute("d", "M 0 0 L 10 5 L 0 10 z");
-    marker.appendChild(arrow);
-    defs.appendChild(marker);
-    svg.appendChild(defs);
-    for (const edge of this.document.edges) this.renderEdge(svg, edge);
-
-    this.edgesEl = svg;
-    this.viewportEl.appendChild(svg);
+    this.syncEdgesLayer();
     for (const [index, node] of this.document.nodes.entries()) {
       let presentation = this.nodePresentations.get(node.id);
       if (!presentation) {
@@ -637,19 +625,28 @@ export class CanvasView implements View {
         this.viewportEl.appendChild(el);
       }
       const el = presentation.el;
-      Object.assign(el.style, { left: `${node.x}px`, top: `${node.y}px`, width: `${node.width}px`, height: `${node.height}px`, zIndex: String(index + 1) });
-      el.dataset.width = String(node.width);
-      el.dataset.height = String(node.height);
+      // Write only what changed: every write on an unchanged card is a DOM
+      // mutation the compositor can repaint (visible as flicker during a drag).
+      const geometry = { left: `${node.x}px`, top: `${node.y}px`, width: `${node.width}px`, height: `${node.height}px`, zIndex: String(index + 1) };
+      for (const key of Object.keys(geometry) as Array<keyof typeof geometry>) if (el.style[key] !== geometry[key]) el.style[key] = geometry[key];
+      if (el.dataset.width !== String(node.width)) el.dataset.width = String(node.width);
+      if (el.dataset.height !== String(node.height)) el.dataset.height = String(node.height);
       const artboardDims = typeof el.querySelector === "function" ? el.querySelector<HTMLElement>(".canvas-artboard-dims") : null;
       if (artboardDims) {
-        artboardDims.textContent = `${Math.round(node.width)}×${Math.round(node.height)}`;
+        const dimsText = `${Math.round(node.width)}×${Math.round(node.height)}`;
+        if (artboardDims.textContent !== dimsText) artboardDims.textContent = dimsText;
         this.artifactLodPool?.updateNodeSize(node.id, node.width, node.height);
       }
       el.classList.toggle("is-selected", this.selectedIds.has(node.id));
-      delete el.dataset.canvasColor;
-      el.style.removeProperty("--canvas-node-color");
-      if (node.color && /^[1-6]$/.test(node.color)) el.dataset.canvasColor = node.color;
-      else if (node.color) el.style.setProperty("--canvas-node-color", node.color);
+      // Colour attributes are only rewritten when the node's colour changed.
+      const colorKey = node.color ?? "";
+      if (presentation.colorKey !== colorKey) {
+        presentation.colorKey = colorKey;
+        delete el.dataset.canvasColor;
+        el.style.removeProperty("--canvas-node-color");
+        if (node.color && /^[1-6]$/.test(node.color)) el.dataset.canvasColor = node.color;
+        else if (node.color) el.style.setProperty("--canvas-node-color", node.color);
+      }
     }
     this.updateSelectionControls();
   }
@@ -698,12 +695,84 @@ export class CanvasView implements View {
     }
   }
 
-  private renderEdge(svg: SVGSVGElement, edge: CanvasEdge): void {
+  /**
+   * Keep one edges svg (with its marker defs) across renders and rebuild only
+   * the edges whose rendered inputs changed. Recreating the whole layer on
+   * every pointermove of a node drag churned the DOM of every other card.
+   */
+  private syncEdgesLayer(): void {
+    let svg = this.edgesEl;
+    if (!svg || svg.parentNode !== this.viewportEl) {
+      svg?.remove();
+      svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.classList.add("canvas-edges");
+      svg.setAttribute("viewBox", "-100000 -100000 200000 200000");
+      const defs = document.createElementNS(svg.namespaceURI, "defs");
+      const marker = document.createElementNS(svg.namespaceURI, "marker");
+      marker.setAttribute("id", "canvas-arrow");
+      marker.setAttribute("viewBox", "0 0 10 10");
+      marker.setAttribute("refX", "9");
+      marker.setAttribute("refY", "5");
+      marker.setAttribute("markerWidth", "7");
+      marker.setAttribute("markerHeight", "7");
+      marker.setAttribute("orient", "auto-start-reverse");
+      const arrow = document.createElementNS(svg.namespaceURI, "path");
+      arrow.setAttribute("d", "M 0 0 L 10 5 L 0 10 z");
+      marker.appendChild(arrow);
+      defs.appendChild(marker);
+      svg.appendChild(defs);
+      this.edgesEl = svg;
+      this.edgeElements.clear();
+      this.edgeOrderKey = "";
+      this.viewportEl.appendChild(svg);
+    }
+    const ids = this.document.edges.map((edge) => edge.id);
+    const orderKey = ids.join("\u0000");
+    if (orderKey !== this.edgeOrderKey || new Set(ids).size !== ids.length) {
+      // Edge set, order or ids changed: rebuild every edge.
+      for (const cached of this.edgeElements.values()) for (const node of cached.els) node.remove();
+      this.edgeElements.clear();
+      this.edgeOrderKey = orderKey;
+    }
+    for (const edge of this.document.edges) {
+      const signature = this.edgeSignature(edge);
+      const cached = this.edgeElements.get(edge.id);
+      if (cached?.signature === signature) continue;
+      const tail = svg.lastChild;
+      this.renderEdge(svg, edge);
+      const els: Element[] = [];
+      for (let node = tail ? tail.nextSibling : svg.firstChild; node; node = node.nextSibling) els.push(node as Element);
+      if (cached) {
+        // Rebuilt in place so later edges keep painting above this one.
+        const anchor = cached.els[0]?.parentNode === svg ? cached.els[0] : null;
+        if (anchor) for (const node of els) svg.insertBefore(node, anchor);
+        for (const node of cached.els) node.remove();
+      }
+      this.edgeElements.set(edge.id, { signature, els });
+    }
+    // Selection is not part of the signature: it can change without a render.
+    if (this.document.edges.length) this.applyEdgeSelection(svg);
+  }
+
+  private edgeGeometry(edge: CanvasEdge) {
     const from = this.document.nodes.find((node) => node.id === edge.fromNode)!;
     const to = this.document.nodes.find((node) => node.id === edge.toNode)!;
     const a = this.edgePoint(from, edge.fromSide, to);
     const b = this.edgePoint(to, edge.toSide, from);
-    const d = this.edgePath(a, edge.fromSide ?? this.automaticSide(from, to), b, edge.toSide ?? this.automaticSide(to, from));
+    const fromSide = edge.fromSide ?? this.automaticSide(from, to);
+    const toSide = edge.toSide ?? this.automaticSide(to, from);
+    return { from, to, a, b, fromSide, toSide, d: this.edgePath(a, fromSide, b, toSide) };
+  }
+
+  /** Everything renderEdge reads, so an equal signature means identical output. */
+  private edgeSignature(edge: CanvasEdge): string {
+    const { a, b, fromSide, toSide, d } = this.edgeGeometry(edge);
+    return JSON.stringify([d, a, b, fromSide, toSide, edge.color, edge.toEnd, edge.label,
+      document.body.classList.contains("is-mobile") ? this.scale : 0]);
+  }
+
+  private renderEdge(svg: SVGSVGElement, edge: CanvasEdge): void {
+    const { from, to, a, b, d } = this.edgeGeometry(edge);
     const hit = document.createElementNS("http://www.w3.org/2000/svg", "path");
     hit.classList.add("canvas-edge-hit");
     hit.dataset.edgeId = edge.id;
@@ -1768,19 +1837,25 @@ export class CanvasView implements View {
     void this.persist();
   }
 
+  /** Idempotent: other code toggles these classes directly, so cached edges must be re-synced from state. */
+  private applyEdgeSelection(root: ParentNode): void {
+    for (const el of root.querySelectorAll<SVGPathElement>(".canvas-edge")) {
+      el.classList.toggle("is-selected", this.selectedEdgeIds.has(el.dataset.edgeId ?? ""));
+    }
+    for (const el of root.querySelectorAll<SVGCircleElement>(".canvas-edge-endpoint-handle, .canvas-edge-endpoint-touch-hit")) {
+      const selected = this.selectedEdgeIds.size === 1 && this.selectedEdgeIds.has(el.dataset.edgeId ?? "");
+      el.classList.toggle("is-selected", selected);
+      const hidden = String(!selected), tabindex = selected ? "0" : "-1";
+      if (el.getAttribute("aria-hidden") !== hidden) el.setAttribute("aria-hidden", hidden);
+      if (el.getAttribute("tabindex") !== tabindex) el.setAttribute("tabindex", tabindex);
+    }
+  }
+
   private updateSelectionClasses(): void {
     for (const el of this.viewportEl.querySelectorAll<HTMLElement>(".canvas-node")) {
       el.classList.toggle("is-selected", this.selectedIds.has(el.dataset.nodeId ?? ""));
     }
-    for (const el of this.viewportEl.querySelectorAll<SVGPathElement>(".canvas-edge")) {
-      el.classList.toggle("is-selected", this.selectedEdgeIds.has(el.dataset.edgeId ?? ""));
-    }
-    for (const el of this.viewportEl.querySelectorAll<SVGCircleElement>(".canvas-edge-endpoint-handle, .canvas-edge-endpoint-touch-hit")) {
-      const selected = this.selectedEdgeIds.size === 1 && this.selectedEdgeIds.has(el.dataset.edgeId ?? "");
-      el.classList.toggle("is-selected", selected);
-      el.setAttribute("aria-hidden", String(!selected));
-      el.setAttribute("tabindex", selected ? "0" : "-1");
-    }
+    this.applyEdgeSelection(this.viewportEl);
     this.updateSelectionControls();
   }
 
