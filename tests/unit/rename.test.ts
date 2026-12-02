@@ -150,3 +150,19 @@ describe("renamePathForBasename", () => {
     expect(renamePathForBasename("A.md", name)).toEqual({ ok: false, error: "Invalid file name" });
   });
 });
+
+describe("rewriteWikilinksForRename partial-path links", () => {
+  const args = ["note", "a/sub/note", "a/sub/note.md", "renamed"] as const;
+  it("keeps the folder prefix and replaces only the last segment", () => {
+    expect(rewriteWikilinksForRename("See [[sub/note]].", ...args)).toBe("See [[sub/renamed]].");
+  });
+  it("is case-insensitive and preserves alias, heading and embed forms", () => {
+    expect(rewriteWikilinksForRename("![[Sub/Note#H|x]] [[sub/note|y]]", ...args)).toBe("![[Sub/renamed#H|x]] [[sub/renamed|y]]");
+  });
+  it("preserves an explicit .md extension", () => {
+    expect(rewriteWikilinksForRename("[[sub/note.md]]", ...args)).toBe("[[sub/renamed.md]]");
+  });
+  it("does not rewrite a different tail or a non-segment-aligned suffix", () => {
+    expect(rewriteWikilinksForRename("[[other/note]] [[xsub/note]] [[sub/notes]]", ...args)).toBe("[[other/note]] [[xsub/note]] [[sub/notes]]");
+  });
+});

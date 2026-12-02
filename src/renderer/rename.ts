@@ -7,7 +7,11 @@ const WIKILINK_TARGET_RE = /(!?\[\[)([^\[\]\n|#]+)([^\[\]\n]*\]\])/g;
  * without its extension, or the old path verbatim — the same three forms
  * `getFirstLinkpathDest` accepts when resolving a link. Embeds (`![[...]]`),
  * piped display text, and `#heading`/`^block` suffixes are preserved as-is;
- * only the link target itself is replaced.
+ * only the link target itself is replaced. A partial-path link whose trailing
+ * segments match the old path (`[[sub/note]]` for `a/sub/note.md`) keeps its
+ * folder prefix and gets only the final segment replaced. Like the basename
+ * rule, this is vault-unaware: it cannot tell whether the link resolved to a
+ * different file with the same tail.
  *
  * Pure and side-effect-free: given the same inputs it always returns the
  * same output, independent of the vault/filesystem. Extracted from
@@ -26,6 +30,18 @@ export function rewriteWikilinksForRename(
     const t = target.trim();
     if (t.toLowerCase() === oldBasenameLower || t === oldPathNoExt || t === oldPath) {
       return `${open}${newBasename}${rest}`;
+    }
+    // Partial-path link ([[sub/note]] for a/sub/note.md): keep the written
+    // folder prefix and swap only the final segment, preserving an explicit .md.
+    const tail = "/" + t.toLowerCase();
+    if (t.includes("/") && !t.startsWith("/")) {
+      if (("/" + oldPathNoExt.toLowerCase()).endsWith(tail)) {
+        return `${open}${t.slice(0, t.lastIndexOf("/") + 1)}${newBasename}${rest}`;
+      }
+      if (("/" + oldPath.toLowerCase()).endsWith(tail)) {
+        const ext = oldPath.slice(oldPathNoExt.length);
+        return `${open}${t.slice(0, t.lastIndexOf("/") + 1)}${newBasename}${ext}${rest}`;
+      }
     }
     return match;
   });
