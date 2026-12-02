@@ -8,7 +8,7 @@ export interface CandidateProvider {
 }
 export interface CandidateSelection {
   candidates: string[];
-  stage: "self" | "exact" | "relative" | "basename" | "alias";
+  stage: "self" | "exact" | "relative" | "basename" | "suffix" | "alias";
   invalid?: "traversal" | "invalid-target";
 }
 
@@ -56,6 +56,16 @@ export function selectLinkCandidates(
   if (candidates.length) {
     candidates.sort(strict ? compare : (a, b) => a.length - b.length);
     return { candidates: strict ? candidates : candidates.slice(0, 1), stage: "basename" };
+  }
+  if (!strict && target.includes("/")) {
+    // Obsidian matches a partial path against the tail of a full path, so
+    // [[sub/note]] resolves to a/sub/note.md. Narrow by the last segment via
+    // byBasename, then keep paths ending in "/<target>[.md]".
+    const lastSegment = key.slice(key.lastIndexOf("/") + 1);
+    const tails = ["/" + key, "/" + key + ".md"];
+    const matches = [...(provider.byBasename.get(lastSegment) ?? [])]
+      .filter(path => { const lower = path.toLowerCase(); return tails.some(tail => lower.endsWith(tail)); });
+    if (matches.length) return { candidates: [matches.sort((a, b) => a.length - b.length || compare(a, b))[0]], stage: "suffix" };
   }
   const aliases = provider.byAlias.get(key);
   if (!strict) {
