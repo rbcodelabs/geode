@@ -24,7 +24,7 @@ beforeEach(async () => {
   await writeFile(path.join(root, "index.html"), "v1");
   await symlink(path.join(root, ".threads-design"), path.join(root, "alias"));
   changes = [];
-  watcher = createArtifactWatcher(root, (eventPath) => changes.push(path.relative(root, eventPath)));
+  watcher = createArtifactWatcher(root, (eventPath) => changes.push(path.relative(root, eventPath).split(path.sep).join("/")));
   await watcher.ready;
 });
 afterEach(async () => {
