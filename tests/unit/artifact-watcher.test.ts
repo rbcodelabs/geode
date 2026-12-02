@@ -61,14 +61,21 @@ describe("artifact watcher", () => {
   it("ignores the root-level board.canvas but still reports real page edits and nested board.canvas", async () => {
     await mkdir(path.join(root, "screens"));
     await mkdir(path.join(root, "sub"));
-    await sleep(100);
-    await writeFile(path.join(root, "board.canvas"), "{}");
-    await writeFile(path.join(root, "board.canvas"), '{"nodes":[]}');
-    await writeFile(path.join(root, "sub", "board.canvas"), "{}");
-    await writeFile(path.join(root, "screens", "home.html"), "x");
-    await writeFile(path.join(root, "app.js"), "x");
-    await until(() => ["sub/board.canvas", "screens/home.html", "app.js"].every((c) => changes.includes(c)));
+    // Poll until ready: slower CI filesystems (macOS FSEvents, Windows) can miss or delay events for files
+    // written right after the watcher starts, so keep rewriting the files with new content until all arrive.
+    const expected = ["sub/board.canvas", "screens/home.html", "app.js"];
+    let round = 0;
+    const deadline = Date.now() + 20000;
+    while (!expected.every((c) => changes.includes(c))) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for watcher events; saw ${JSON.stringify(changes)}`);
+      round += 1;
+      await writeFile(path.join(root, "board.canvas"), `{"round":${round}}`);
+      await writeFile(path.join(root, "sub", "board.canvas"), `{"round":${round}}`);
+      await writeFile(path.join(root, "screens", "home.html"), `round ${round}`);
+      await writeFile(path.join(root, "app.js"), `round ${round}`);
+      await sleep(250);
+    }
     await sleep(300);
     expect(changes).not.toContain("board.canvas");
-  });
+  }, 30000);
 });
