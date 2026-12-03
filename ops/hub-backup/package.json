@@ -1,0 +1,6 @@
+{
+  "name": "geode-hub-backup",
+  "private": true,
+  "type": "module",
+  "description": "Ops scripts for the Geode hub backup; scoped here so the repo root stays CommonJS. No dependencies."
+}

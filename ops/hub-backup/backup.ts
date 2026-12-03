@@ -16,16 +16,17 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmS
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { GIB, checkFreeSpace, getFreeBytes, sweepStaging } from "./lib.ts";
 
 process.env.RCLONE_DRIVE_CHUNK_SIZE ??= "64M"; process.env.RCLONE_RETRIES ??= "5";
 const run = promisify(execFile);
-interface Config { store: string; dest: string; staging: string; keepFulls: number; keepDiffs: number; fullEveryDays: number; rclone: string; }
+interface Config { store: string; dest: string; staging: string; keepFulls: number; keepDiffs: number; fullEveryDays: number; rclone: string; minFreeFactor: number; minFreeBytes: number; }
 interface Manifest { name: string; mode: "full" | "diff"; createdAt: string; startedAtMs: number; sinceMs: number | null; base: string | null; files: number; bytes: number; sha256: string; indexLogBytes: number; descriptorId: string | null; }
 
 const args = process.argv.slice(2);
 const flag = (n: string) => args.includes(n), opt = (n: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
 const cfgPath = resolve(opt("--config") ?? join(homedir(), "hub-backup/config.json"));
-const base: Config = { store: join(homedir(), ".geode/sync-store/personal"), dest: "", staging: join(homedir(), "hub-backup/staging"), keepFulls: 4, keepDiffs: 7, fullEveryDays: 7, rclone: join(homedir(), ".local/bin/rclone") };
+const base: Config = { store: join(homedir(), ".geode/sync-store/personal"), dest: "", staging: join(homedir(), "hub-backup/staging"), keepFulls: 4, keepDiffs: 7, fullEveryDays: 7, rclone: join(homedir(), ".local/bin/rclone"), minFreeFactor: 1.5, minFreeBytes: 16 * GIB };
 const cfg: Config = { ...base, ...(existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {}) };
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
 const die = (m: string): never => { console.error(`${new Date().toISOString()} ERROR ${m}`); process.exit(1); };
@@ -44,7 +45,13 @@ try { mkdirSync(lock); } catch {
   rmSync(lock, { recursive: true, force: true }); mkdirSync(lock);
 }
 writeFileSync(join(lock, "pid"), String(process.pid));
-process.on("exit", () => rmSync(lock, { recursive: true, force: true }));
+// Whatever the exit path (die(), a thrown error, SIGTERM), never leave this run's work dir behind: a failed run used to strand
+// its partial archive in staging, which then ate the disk the next run needed (2026-11-20: ENOSPC, 8.4 GB stranded for 2 weeks).
+let workDir: string | null = null;
+process.on("exit", () => { if (workDir) rmSync(workDir, { recursive: true, force: true }); rmSync(lock, { recursive: true, force: true }); });
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => { console.error(`${new Date().toISOString()} ERROR received ${sig}, cleaning up`); process.exit(sig === "SIGTERM" ? 143 : 130); });
+// We hold the lock, so anything hub-*-full|diff left in staging is debris from a crashed or killed earlier run (SIGKILL/OOM/power).
+for (const r of sweepStaging(cfg.staging)) log(`swept leftover staging dir ${r.name} (${(r.bytes / 1e9).toFixed(2)} GB) from an earlier failed run`);
 
 async function remoteList(): Promise<string[]> {
   const out = await rc("lsjson", "--files-only", cfg.dest);
@@ -76,11 +83,15 @@ async function main() {
   const startedAtMs = Date.now(), listing = await remoteList();
   const fulls = listing.filter(n => n.endsWith("-full.json")).sort();
   let mode: "full" | "diff" = "full", baseName: string | null = null, sinceMs: number | null = null;
-  if (!flag("--full") && fulls.length) {
-    const latest = await remoteManifest(fulls[fulls.length - 1].replace(/\.json$/, ""));
+  const latest = fulls.length ? await remoteManifest(fulls[fulls.length - 1].replace(/\.json$/, "")) : null;
+  if (!flag("--full") && latest) {
     if (startedAtMs - latest.startedAtMs < cfg.fullEveryDays * 86_400_000) { mode = "diff"; baseName = latest.name; sinceMs = latest.startedAtMs - 60 * 60_000; }
   }
-  const name = `hub-${stamp(new Date(startedAtMs))}-${mode}`, work = join(cfg.staging, name); mkdirSync(work, { recursive: true });
+  // Free-space guard: the archive is staged on this disk before upload, so refuse (loudly, exit 1 -> OnFailure alert) rather than fill it.
+  const space = checkFreeSpace({ freeBytes: getFreeBytes(cfg.staging), previousFullBytes: latest?.bytes ?? null, factor: cfg.minFreeFactor, fallbackBytes: cfg.minFreeBytes });
+  if (!space.ok) die(`REFUSING TO RUN ${mode} backup: ${space.message}`);
+  log(`free-space check ok (${mode}): ${space.message}`);
+  const name = `hub-${stamp(new Date(startedAtMs))}-${mode}`, work = join(cfg.staging, name); mkdirSync(work, { recursive: true }); workDir = work;
   log(`start ${name} (${mode}${baseName ? `, base ${baseName}, since ${new Date(sinceMs!).toISOString()}` : ""}) store=${cfg.store} dest=${cfg.dest}`);
 
   // 1) index.log first, cut at the last complete line
@@ -105,7 +116,7 @@ async function main() {
   if (remote.length !== 1 || remote[0].Size !== bytes) die(`upload check failed for ${name}.tar.gz (remote ${JSON.stringify(remote)}, local ${bytes})`);
   await rc("copyto", join(work, name + ".json"), dest(name + ".json"));
   log(`uploaded and size-checked ${name}`);
-  rmSync(work, { recursive: true, force: true });
+  rmSync(work, { recursive: true, force: true }); workDir = null;
 
   // 4) retention: keep newest keepFulls fulls; keep the newest keepDiffs diffs whose base full is still kept
   const after = await remoteList(), allFulls = after.filter(n => n.endsWith("-full.json")).map(n => n.replace(/\.json$/, "")).sort();

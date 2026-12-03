@@ -1,5 +1,6 @@
 [Unit]
 Description=Geode hub backup (weekly full + daily differential to Google Drive)
+OnFailure=geode-hub-backup-alert.service
 
 [Service]
 Type=oneshot
