@@ -1,0 +1,8 @@
+[Unit]
+Description=Alert: Geode hub backup failed
+
+[Service]
+Type=oneshot
+# Optional; holds HUB_BACKUP_ALERT_WEBHOOK (a secret URL). The leading "-" makes a missing file fine.
+EnvironmentFile=-%h/hub-backup/alert.env
+ExecStart=/usr/bin/node %h/hub-backup/alert.ts geode-hub-backup.service

@@ -1,0 +1,6 @@
+{
+  "dest": "hubcrypt:",
+  "keepFulls": 4,
+  "keepDiffs": 7,
+  "fullEveryDays": 7
+}
