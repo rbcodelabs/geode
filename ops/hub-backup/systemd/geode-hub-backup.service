@@ -1,0 +1,10 @@
+[Unit]
+Description=Geode hub backup (weekly full + daily differential to Google Drive)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/node %h/hub-backup/backup.ts
+Nice=15
+IOSchedulingClass=idle
+CPUWeight=20
+TimeoutStartSec=4h
