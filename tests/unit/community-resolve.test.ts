@@ -291,3 +291,30 @@ describe("resolveItem", () => {
     ).rejects.toThrow(/plugin or a theme/);
   });
 });
+
+describe("fetchReleases pagination", () => {
+  it("follows Link rel=next to find an older pinned tag", async () => {
+    const rel = (tag: string) => ({
+      tag_name: tag, name: tag, draft: false, prerelease: false, published_at: "2025-01-01T00:00:00Z",
+      assets: [
+        { name: "manifest.json", browser_download_url: `https://x/${tag}/manifest.json` },
+        { name: "main.js", browser_download_url: `https://x/${tag}/main.js` },
+      ],
+    });
+    const calls: string[] = [];
+    const get = async (url: string) => {
+      calls.push(url);
+      if (url.includes("page=2")) return { status: 200, ok: true, text: JSON.stringify([rel("v0.70.5")]) };
+      if (url.includes("/releases")) {
+        return {
+          status: 200, ok: true, text: JSON.stringify([rel("v0.81.2")]),
+          headers: { link: '<https://api.github.com/repos/o/r/releases?per_page=100&page=2>; rel="next"' },
+        };
+      }
+      return { status: 200, ok: true, text: JSON.stringify({ id: "r", name: "r", version: "0.70.5" }) };
+    };
+    const item = await resolveItem({ owner: "o", repo: "r" } as never, { get } as never, { type: "plugin", tag: "v0.70.5" });
+    expect(item.version).toBe("0.70.5");
+    expect(calls.filter((c) => c.includes("/releases")).length).toBe(2);
+  });
+});
