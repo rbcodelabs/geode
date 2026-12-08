@@ -68,7 +68,11 @@ export function validateArtifactHashes(
 const httpGet: HttpGet = async (url, headers) => {
   const res = await fetch(url, { headers });
   const text = await res.text();
-  return { status: res.status, ok: res.ok, text };
+  const outHeaders: Record<string, string> = {};
+  res.headers.forEach((v, k) => {
+    outHeaders[k.toLowerCase()] = v;
+  });
+  return { status: res.status, ok: res.ok, text, headers: outHeaders };
 };
 
 async function resolve(

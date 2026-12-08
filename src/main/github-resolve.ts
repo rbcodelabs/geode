@@ -293,18 +293,41 @@ function rawUrl(deps: ResolveDeps, spec: RepoSpec, file: string): string {
   return `${rawBaseOf(deps)}/${spec.owner}/${spec.repo}/HEAD/${file}`;
 }
 
-async function fetchReleases(deps: ResolveDeps, spec: RepoSpec): Promise<GithubRelease[]> {
-  const url = `${apiBaseOf(deps)}/repos/${spec.owner}/${spec.repo}/releases`;
-  const res = await deps.get(url, { Accept: "application/vnd.github+json" });
-  if (res.status === 404) throw new Error(`Repository ${spec.owner}/${spec.repo} not found`);
-  if (!res.ok) throw new Error(`GitHub API error (${res.status}) listing releases`);
-  let arr: unknown;
-  try {
-    arr = JSON.parse(res.text);
-  } catch {
-    throw new Error("GitHub returned an unparseable releases response");
+const MAX_RELEASE_PAGES = 10;
+
+/** Extract the rel="next" URL from a GitHub Link header, if any. */
+function nextLink(headers: Record<string, string> | undefined): string | undefined {
+  if (!headers) return undefined;
+  const link = Object.entries(headers).find(([k]) => k.toLowerCase() === "link")?.[1];
+  if (!link) return undefined;
+  for (const part of link.split(",")) {
+    const m = part.match(/<([^>]+)>\s*;\s*rel="next"/);
+    if (m) return m[1];
   }
-  return Array.isArray(arr) ? (arr as GithubRelease[]) : [];
+  return undefined;
+}
+
+/**
+ * List releases, following GitHub's Link pagination (capped at 10 pages) so
+ * an older pinned tag is still found once a repo has more than 30 releases.
+ */
+async function fetchReleases(deps: ResolveDeps, spec: RepoSpec): Promise<GithubRelease[]> {
+  let url: string | undefined = `${apiBaseOf(deps)}/repos/${spec.owner}/${spec.repo}/releases`;
+  const all: GithubRelease[] = [];
+  for (let page = 0; url && page < MAX_RELEASE_PAGES; page++) {
+    const res = await deps.get(url, { Accept: "application/vnd.github+json" });
+    if (res.status === 404) throw new Error(`Repository ${spec.owner}/${spec.repo} not found`);
+    if (!res.ok) throw new Error(`GitHub API error (${res.status}) listing releases`);
+    let arr: unknown;
+    try {
+      arr = JSON.parse(res.text);
+    } catch {
+      throw new Error("GitHub returned an unparseable releases response");
+    }
+    if (Array.isArray(arr)) all.push(...(arr as GithubRelease[]));
+    url = nextLink(res.headers);
+  }
+  return all;
 }
 
 function assetUrl(release: GithubRelease, name: string): string | undefined {
