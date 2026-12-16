@@ -139,7 +139,7 @@ describe("durable companion destination", () => {
     expect(group.companionOwner).toBeUndefined();
   });
 
-  it("retains an owned split when its only destination is dragged elsewhere", () => {
+  it("closes an owned split when its only destination is dragged elsewhere", () => {
     const { workspace, anchor } = setup();
     const leaf = workspace.getOrCreateCompanionLeaf(owner, anchor, 0.3).leaf;
     const source = leaf.group as TabGroup;
@@ -148,8 +148,7 @@ describe("durable companion destination", () => {
     target.insertLeaf = vi.fn(() => { target.leaves.push(leaf); leaf.group = target; });
     workspace.groupEmptied = vi.fn();
     workspace.moveLeaf(leaf, target);
-    expect(workspace.groupEmptied).not.toHaveBeenCalled();
-    expect(workspace.getOrCreateCompanionLeaf(owner, anchor, 0.3).leaf.group).toBe(source);
+    expect(workspace.groupEmptied).toHaveBeenCalledWith(source);
   });
 
   it("rejects navigation during a subsequent layout restoration", () => {

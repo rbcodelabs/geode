@@ -3654,8 +3654,8 @@ export class Workspace extends Events {
       from.extractLeaf(leaf);
       target.insertLeaf(leaf, index);
       target.setActiveLeaf(leaf);
-      // Moving a destination does not close its companion split. Retain the
-      // empty group so subsequent navigation creates its replacement there.
+      // An emptied companion split closes like any other pane (groupEmptied
+      // clears its role); the next getOrCreateCompanionLeaf recreates it.
       //
       // `this.groups.includes(from)` guards against acting on a `from` that
       // is no longer reachable from `centerRoot` — `restoreLayout` builds its
@@ -3664,7 +3664,7 @@ export class Workspace extends Events {
       // *old* (still-live, not-yet-swapped) tree during that build must only
       // ever mutate whichever tree is actually live right now, never a
       // detached one still being assembled or already discarded.
-      if (from instanceof TabGroup && from.leaves.length === 0 && !from.companionOwner && this.groups.includes(from)) {
+      if (from instanceof TabGroup && from.leaves.length === 0 && this.groups.includes(from)) {
         this.groupEmptied(from);
       }
     }
