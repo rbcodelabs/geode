@@ -34,8 +34,9 @@ new companion.
 
 Ownership survives plugin reloads, workspace restoration, document/browser
 changes, and deferred plugin views. Closing the designated tab while other tabs
-remain retains split ownership. Moving that tab elsewhere clears its designation
-and retains the original split, even if empty. Closing the split releases its
+remain retains split ownership. Moving that tab elsewhere clears its designation;
+if that leaves the split empty it closes like any other pane, and the next
+navigation recreates it. Closing the split releases its
 ownership, including the last center group that Geode replaces with an empty tab.
 New tabs/copies do not inherit another tab's designation.
 
