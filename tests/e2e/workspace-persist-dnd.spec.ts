@@ -121,15 +121,14 @@ test("keeps companion split ownership across tab closure, drag, deferred restore
       const anchor = w.groups[0].leaves[0];
       const result = w.getOrCreateCompanionLeaf(owner, anchor, 0.3);
       const group = result.leaf.group;
-      // Remove the sibling, then move the sole destination. The original
-      // empty split remains owned and must survive another save/relaunch.
+      // Remove the sibling, then move the sole destination. The emptied
+      // split closes like any other pane and releases its ownership.
       for (const leaf of [...group.leaves]) if (leaf !== result.leaf) await leaf.detach();
       w.moveLeaf(result.leaf, anchor.group);
-      return { groups: w.groups.length, remaining: group.leaves.length, owner: group.companionOwner,
+      return { groups: w.groups.length, remaining: group.leaves.length, owner: group.companionOwner ?? null,
         movedOwner: result.leaf.companionOwner ?? null, deferred: result.leaf.view.constructor.name === "DeferredView" };
-    }, owner)).toEqual({ groups: 2, remaining: 0, owner, movedOwner: null, deferred: false });
-    await expect.poll(() => readCenter().children?.[1]?.leaves?.length).toBe(0);
-    expect(readCenter().children[1].companionOwner).toBe(owner);
+    }, owner)).toEqual({ groups: 1, remaining: 0, owner: null, movedOwner: null, deferred: false });
+    await expect.poll(() => JSON.stringify(readCenter()).includes(owner)).toBe(false);
     await app.close();
     app = undefined;
 
@@ -140,8 +139,8 @@ test("keeps companion split ownership across tab closure, drag, deferred restore
       const w = (window as any).app.workspace;
       await new Promise<void>((resolve) => w.onLayoutReady(resolve));
       const result = w.getOrCreateCompanionLeaf(owner, w.groups[0].leaves[0], 0.3);
-      return { groups: w.groups.length, tabs: result.leaf.group.leaves.length, owner: result.leaf.group.companionOwner };
-    }, owner)).toEqual({ groups: 2, tabs: 1, owner });
+      return { groups: w.groups.length, reused: result.reused, tabs: result.leaf.group.leaves.length, owner: result.leaf.group.companionOwner };
+    }, owner)).toEqual({ groups: 2, reused: false, tabs: 1, owner });
   } finally {
     if (app) await app.close();
     fs.rmSync(vaultDir, { recursive: true, force: true });
