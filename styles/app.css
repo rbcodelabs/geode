@@ -1338,6 +1338,7 @@ body.is-mobile .tab-collection-label { display: none; }
 .workspace-leaf {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
 }
 
@@ -1971,6 +1972,8 @@ body.is-macos:not(.is-native-fullscreen) .workspace.mod-left-collapsed .workspac
 .sidebar-view {
   flex: 1;
   min-width: 0;
+  /* Let the inner list scroll instead of growing to content height. */
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }

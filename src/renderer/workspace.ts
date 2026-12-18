@@ -1787,8 +1787,18 @@ export class Sidebar implements LeafContainer {
     this.containerEl.appendChild(this.tabHeaderContainerEl);
     this.containerEl.appendChild(this.contentEl);
     // Accept leaves dragged in from tab groups or the other sidebar.
+    // A drag over a stacked split group belongs to that group's own drop
+    // target (tab bar / body). Without this guard the event also bubbled here,
+    // highlighting and dropping into the sidebar's top section instead.
+    const inSplitGroup = (e: Event) =>
+      this.groups.some((g) => g !== this && (g as TabGroup).containerEl.contains(e.target as Node));
     this.containerEl.addEventListener("dragover", (e) => {
       if (!draggingLeaf) return;
+      if (inSplitGroup(e)) {
+        this.containerEl.classList.remove("drag-over");
+        delete this.containerEl.dataset.dropTarget;
+        return;
+      }
       e.preventDefault();
       this.containerEl.classList.add("drag-over");
       const rect = this.containerEl.getBoundingClientRect();
@@ -1805,6 +1815,10 @@ export class Sidebar implements LeafContainer {
     this.containerEl.addEventListener("drop", (e) => {
       this.containerEl.classList.remove("drag-over");
       if (!draggingLeaf) return;
+      if (inSplitGroup(e)) {
+        delete this.containerEl.dataset.dropTarget;
+        return;
+      }
       e.preventDefault();
       if (this.splitDrop) {
         const placeholder = this.addSplitGroup(this.splitDrop);
