@@ -1,3 +1,4 @@
+import { sanitizeHtml, safeUrl } from "./html-sanitize";
 import type { BackgroundVisibility } from "../workspaces/background-visibility";
 import { bindSourceLinkNavigation, type SourceOwnedNavigation } from "./source-owned-navigation";
 import { nativeRenderOwnership, ScopeCancelled, type RenderScope } from "../workspaces/render-ownership";
@@ -919,6 +920,111 @@ function semanticMarkdownText(
   return text;
 }
 
+/** Block widget for a raw HTML block (`<div>…</div>`, `<details>`…), sanitized. */
+class HtmlBlockWidget extends WidgetType {
+  constructor(private readonly html: string, private readonly app: App) { super(); }
+  eq(o: HtmlBlockWidget): boolean { return o.html === this.html; }
+  ignoreEvent(event: Event): boolean {
+    return !!(event.target as HTMLElement | null)?.closest?.("a[data-href]");
+  }
+  toDOM(): HTMLElement {
+    const root = sanitizeHtml(this.html);
+    root.className = "cm-html-block markdown-rendered";
+    for (const a of Array.from(root.querySelectorAll<HTMLElement>("a[data-href]"))) {
+      a.classList.add("cm-live-extlink");
+    }
+    root.addEventListener("mousedown", (e) => {
+      const a = (e.target as HTMLElement).closest<HTMLElement>("a[data-href]");
+      if (!a) return;
+      e.preventDefault();
+      this.app.openExternalLink(a.dataset.href!);
+    });
+    return root;
+  }
+}
+
+class HtmlInlineImgWidget extends WidgetType {
+  constructor(private readonly src: string, private readonly alt: string, private readonly width: string) { super(); }
+  eq(o: HtmlInlineImgWidget): boolean { return o.src === this.src && o.alt === this.alt && o.width === this.width; }
+  toDOM(): HTMLElement {
+    const img = document.createElement("img");
+    img.src = this.src;
+    img.alt = this.alt;
+    if (/^\d+$/.test(this.width)) img.width = Number(this.width);
+    img.className = "cm-html-img";
+    return img;
+  }
+}
+
+const BULLET_GLYPHS = ["•", "◦", "▪"];
+class BulletWidget extends WidgetType {
+  constructor(private readonly level: number) { super(); }
+  eq(o: BulletWidget): boolean { return o.level === this.level; }
+  toDOM(): HTMLElement {
+    const el = document.createElement("span");
+    el.className = "cm-live-list-prefix";
+    const glyph = document.createElement("span");
+    glyph.className = "cm-live-bullet";
+    glyph.textContent = BULLET_GLYPHS[this.level];
+    el.appendChild(glyph);
+    return el;
+  }
+}
+
+/** Language label + copy button shown in the corner of a rendered code block. */
+class CodeToolsWidget extends WidgetType {
+  constructor(private readonly lang: string, private readonly code: string) { super(); }
+  eq(o: CodeToolsWidget): boolean { return o.lang === this.lang && o.code === this.code; }
+  ignoreEvent(): boolean { return true; }
+  toDOM(): HTMLElement {
+    const root = document.createElement("span");
+    root.className = "cm-codeblock-tools";
+    if (this.lang) {
+      const label = document.createElement("span");
+      label.className = "cm-codeblock-lang";
+      label.textContent = this.lang;
+      root.appendChild(label);
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "cm-codeblock-copy";
+    button.textContent = "Copy";
+    button.setAttribute("aria-label", "Copy code");
+    // mousedown, not click: CodeMirror would otherwise move the cursor into
+    // the block first, which reveals the raw fence and removes this widget.
+    button.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void navigator.clipboard.writeText(this.code).then(
+        () => { button.textContent = "Copied"; },
+        () => { button.textContent = "Failed"; }
+      ).finally(() => setTimeout(() => { button.textContent = "Copy"; }, 1500));
+    });
+    root.appendChild(button);
+    return root;
+  }
+}
+
+class HtmlBreakWidget extends WidgetType {
+  eq(): boolean { return true; }
+  toDOM(): HTMLElement { return document.createElement("br"); }
+}
+
+const INLINE_HTML_TAGS = new Set(["kbd", "mark", "sub", "sup", "b", "i", "u", "em", "strong", "s", "del", "ins", "small", "code", "samp", "var", "abbr", "cite", "q", "span"]);
+
+class RawLinkWidget extends WidgetType {
+  constructor(private readonly label: string, private readonly href: string) { super(); }
+  eq(o: RawLinkWidget): boolean { return o.label === this.label && o.href === this.href; }
+  toDOM(): HTMLElement {
+    const el = document.createElement("span");
+    el.className = "cm-live-extlink cm-live-bareurl";
+    el.dataset.href = this.href;
+    el.textContent = this.label;
+    return el;
+  }
+  ignoreEvent(): boolean { return false; }
+}
+
 /**
  * Convert a CodeMirror Markdown `URL` node into one exact vault path.
  * Standard Markdown paths are relative to the source note (or vault-root
@@ -1261,8 +1367,10 @@ export function livePreview(
     const fmEnd = fm?.end ?? 0;
     const isActive = (pos: number) => active.has(doc.lineAt(pos).number);
 
-    const listMarks: { line: number; from: number; to: number }[] = [];
+    const listMarks: { line: number; from: number; to: number; depth: number }[] = [];
     const taskLines = new Set<number>();
+    const htmlBlockLines = new Set<number>();
+    const htmlTags: { name: string; close: boolean; from: number; to: number; line: number }[] = [];
     // Lines belonging to a callout blockquote (`> [!type] Title`), keyed by
     // 1-based line number — populated by the "Blockquote" case below and
     // consumed by "QuoteMark" to tint the background and, on the header
@@ -1281,6 +1389,12 @@ export function livePreview(
               if (isActive(node.from)) break;
               const after = doc.sliceString(node.to, node.to + 1);
               decos.push(hide.range(node.from, after === " " ? node.to + 1 : node.to));
+              break;
+            }
+            case "CodeInfo": {
+              // The language moves to a corner label (data-lang) when the
+              // fence is not being edited.
+              if (!isActive(node.from) && node.node.parent?.name === "FencedCode") decos.push(hide.range(node.from, node.to));
               break;
             }
             case "EmphasisMark":
@@ -1335,7 +1449,46 @@ export function livePreview(
               break;
             }
             case "ListMark": {
-              listMarks.push({ line: doc.lineAt(node.from).number, from: node.from, to: node.to });
+              const lm = doc.lineAt(node.from);
+              let depth = 0;
+              for (let up = node.node.parent; up; up = up.parent) if (up.name === "ListItem") depth++;
+              listMarks.push({ line: lm.number, from: node.from, to: node.to, depth: Math.max(0, depth - 1) });
+              // Layout is depth-based, not source-whitespace-based, so every list
+              // type shares one rhythm: nesting steps 1.5em, and the text column
+              // sits one fixed "content" width right of the marker column. The
+              // prefix (marker + optional task box) is a fixed-width inline-block
+              // and the line gets a matching negative text-indent, so wrapped
+              // lines hang under the text for any font. Lists inside blockquotes
+              // are left as source (their prefix isn't just whitespace).
+              const leadText = lm.text.slice(0, node.from - lm.from);
+              if (!/^\s*$/.test(leadText)) break;
+              const rest = lm.text.slice(node.to - lm.from);
+              const gap = rest.match(/^\s+(?:\[[ xX]\]\s+)?/);
+              const prefixEnd = gap ? node.to + gap[0].length : node.to;
+              if (prefixEnd > lm.from && prefixEnd < lm.to) {
+                const act = isActive(node.from);
+                const lvl = Math.max(0, depth - 1);
+                const markerLen = node.to - node.from;
+                // While editing, the raw indent whitespace is visible and takes width.
+                const rawLead = act ? leadText.replace(/\t/g, "    ").length : 0;
+                decos.push(
+                  Decoration.line({
+                    class: "cm-live-list-line",
+                    attributes: {
+                      style: `--list-depth:${lvl};--list-hang:calc(max(1.5em, ${markerLen * 0.5 + 0.5}em) + ${rawLead}ch)`,
+                    },
+                  }).range(lm.from)
+                );
+                const isTask = /^\s+\[[ xX]\]/.test(rest);
+                if (!act && !isTask && /^[-*+]$/.test(doc.sliceString(node.from, node.to))) {
+                  // One widget stands in for indent + marker + space (a mark
+                  // around the prefix would be split by an inner widget).
+                  decos.push(Decoration.replace({ widget: new BulletWidget(lvl % 3) }).range(lm.from, prefixEnd));
+                } else {
+                  if (!act && node.from > lm.from) decos.push(hide.range(lm.from, node.from));
+                  decos.push(Decoration.mark({ class: "cm-live-list-prefix" }).range(act ? lm.from : node.from, prefixEnd));
+                }
+              }
               break;
             }
             case "TaskMarker": {
@@ -1402,6 +1555,68 @@ export function livePreview(
               decos.push(hide.range(url.from, url.to));
               break;
             }
+            case "HTMLBlock": {
+              const a = doc.lineAt(node.from).number, b = doc.lineAt(Math.min(node.to, doc.length)).number;
+              for (let i = a; i <= b; i++) htmlBlockLines.add(i);
+              break;
+            }
+            case "HTMLTag": {
+              if (isActive(node.from)) break;
+              const raw = doc.sliceString(node.from, node.to);
+              const m = raw.match(/^<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b([^>]*?)(\/?)>$/);
+              if (!m) break;
+              const name = m[2].toLowerCase();
+              if (name === "br") {
+                decos.push(Decoration.replace({ widget: new HtmlBreakWidget() }).range(node.from, node.to));
+              } else if (name === "img" && !m[1]) {
+                const attr = (n: string) => raw.match(new RegExp(`\\b${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"));
+                const src = attr("src"), alt = attr("alt"), width = attr("width");
+                const safe = src ? safeUrl(src[1] ?? src[2] ?? "", "image") : null;
+                if (safe) {
+                  decos.push(
+                    Decoration.replace({
+                      widget: new HtmlInlineImgWidget(safe, alt ? (alt[1] ?? alt[2] ?? "") : "", width ? (width[1] ?? width[2] ?? "") : ""),
+                    }).range(node.from, node.to)
+                  );
+                }
+              } else if (INLINE_HTML_TAGS.has(name)) {
+                htmlTags.push({ name, close: !!m[1], from: node.from, to: node.to, line: doc.lineAt(node.from).number });
+              }
+              break;
+            }
+            case "URL": {
+              // Bare `https://…` (GFM autolink) — the Link case handles URLs
+              // inside `[text](url)`, so only handle ones whose parent is not
+              // a Link/Image.
+              const parent = node.node.parent?.name;
+              if (parent === "Link" || parent === "Image") break;
+              if (parent === "Autolink") break;
+              if (isActive(node.from)) break;
+              const href = doc.sliceString(node.from, node.to);
+              if (!/^https?:\/\//i.test(href)) break;
+              decos.push(
+                Decoration.mark({
+                  class: "cm-live-extlink cm-live-bareurl",
+                  attributes: { "data-href": href },
+                }).range(node.from, node.to)
+              );
+              break;
+            }
+            case "Autolink": {
+              if (isActive(node.from)) break;
+              const url = node.node.getChild("URL");
+              if (!url) break;
+              const href = doc.sliceString(url.from, url.to);
+              decos.push(hide.range(node.from, url.from));
+              decos.push(
+                Decoration.mark({
+                  class: "cm-live-extlink cm-live-bareurl",
+                  attributes: { "data-href": href },
+                }).range(url.from, url.to)
+              );
+              decos.push(hide.range(url.to, node.to));
+              break;
+            }
             case "FencedCode": {
               const nodeTo = Math.min(node.to, doc.length);
               // A mermaid block away from the cursor is replaced wholesale by
@@ -1417,8 +1632,20 @@ export function livePreview(
                 const fence = parseFencedBlock(doc.sliceString(node.from, nodeTo));
                 if (fence && isMermaidInfoString(fence.info) && fence.body.trim()) break;
               }
+              const parsedFence = parseFencedBlock(doc.sliceString(node.from, nodeTo));
+              const lang = (parsedFence?.info ?? "").trim().split(/\s+/)[0];
+              if (!blockActive && parsedFence) {
+                decos.push(
+                  Decoration.widget({ widget: new CodeToolsWidget(lang, parsedFence.body), side: 1 }).range(doc.line(first).to)
+                );
+              }
               for (let i = first; i <= last; i++) {
-                decos.push(Decoration.line({ class: "cm-live-codeblock" }).range(doc.line(i).from));
+                const edge = i === first ? " cm-live-codeblock-open" : i === last ? " cm-live-codeblock-close" : "";
+                decos.push(
+                  Decoration.line({
+                    class: "cm-live-codeblock" + edge,
+                  }).range(doc.line(i).from)
+                );
               }
               break;
             }
@@ -1488,6 +1715,31 @@ export function livePreview(
           decos.push(hide.range(displayTo, start + m[0].length));
         }
 
+        for (const m of htmlBlockLines.has(lineNo) ? [] : text.matchAll(/<a\s[^>]*?href\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a\s*>/gi)) {
+          const href = (m[1] ?? m[2] ?? "").trim();
+          if (!/^(https?:|mailto:)/i.test(href)) continue;
+          const start = line.from + m.index!;
+          const openEnd = start + m[0].indexOf(">") + 1;
+          const closeStart = start + m[0].length - m[0].match(/<\/a\s*>$/i)![0].length;
+          if (closeStart > openEnd) {
+            decos.push(hide.range(start, openEnd));
+            decos.push(
+              Decoration.mark({
+                class: "cm-live-extlink",
+                attributes: { "data-href": href },
+              }).range(openEnd, closeStart)
+            );
+            decos.push(hide.range(closeStart, start + m[0].length));
+          } else {
+            // Empty label: show the host so the link is still usable.
+            let label = href;
+            try { label = new URL(href).hostname.replace(/^www\./, ""); } catch { /* keep href */ }
+            decos.push(
+              Decoration.replace({ widget: new RawLinkWidget(label, href) }).range(start, start + m[0].length)
+            );
+          }
+        }
+
         for (const m of text.matchAll(/==([^=\n]+?)==/g)) {
           const start = line.from + m.index!;
           decos.push(hide.range(start, start + 2));
@@ -1502,9 +1754,27 @@ export function livePreview(
       }
     }
 
+    // Pair inline HTML tags (<kbd>…</kbd>) on the same line: hide the tags,
+    // style what is between them. Unpaired tags stay visible as source.
+    const openTags: typeof htmlTags = [];
+    for (const t of htmlTags) {
+      if (!t.close) { openTags.push(t); continue; }
+      const idx = openTags.map((o) => o.name + o.line).lastIndexOf(t.name + t.line);
+      if (idx < 0) continue;
+      const open = openTags.splice(idx, 1)[0];
+      if (t.from > open.to) {
+        decos.push(
+          hide.range(open.from, open.to),
+          Decoration.mark({ class: `cm-live-html cm-live-html-${t.name}` }).range(open.to, t.from),
+          hide.range(t.from, t.to)
+        );
+      }
+    }
+
     // Hide the "- " bullet on task lines so only the checkbox shows.
     for (const mark of listMarks) {
-      if (taskLines.has(mark.line) && !active.has(mark.line)) {
+      if (active.has(mark.line)) continue;
+      if (taskLines.has(mark.line)) {
         const after = doc.sliceString(mark.to, mark.to + 1);
         decos.push(hide.range(mark.from, after === " " ? mark.to + 1 : mark.to));
       }
@@ -1522,6 +1792,37 @@ export function livePreview(
   //
   // Unlike `tableField`, this set *does* depend on the selection: a block
   // containing the cursor stays as raw, editable source.
+  const htmlBlockField = StateField.define<DecorationSet>({
+    create(state) { return computeHtmlBlocks(state); },
+    update(value, tr) {
+      if (!tr.docChanged && tr.state.selection === tr.startState.selection && syntaxTree(tr.state) === syntaxTree(tr.startState)) return value;
+      return computeHtmlBlocks(tr.state);
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+
+  function computeHtmlBlocks(state: EditorState): DecorationSet {
+    const doc = state.doc;
+    const decos: Range<Decoration>[] = [];
+    syntaxTree(state).iterate({
+      enter(node) {
+        if (node.name !== "HTMLBlock" && node.name !== "CommentBlock") return;
+        const to = Math.min(node.to, doc.length);
+        for (const r of state.selection.ranges) if (r.to >= node.from && r.from <= to) return false;
+        const html = doc.sliceString(node.from, to);
+        if (!html.trim()) return false;
+        // An HTML comment renders as nothing, like Reading view.
+        if (node.name === "CommentBlock") {
+          if (to > doc.lineAt(node.from).to || /-->\s*$/.test(html)) decos.push(Decoration.replace({ block: true }).range(node.from, to));
+          return false;
+        }
+        decos.push(Decoration.replace({ widget: new HtmlBlockWidget(html, app), block: true }).range(node.from, to));
+        return false;
+      },
+    });
+    return Decoration.set(decos, true);
+  }
+
   const mermaidField = StateField.define<DecorationSet>({
     create(state) {
       return computeMermaid(state);
@@ -1626,6 +1927,7 @@ export function livePreview(
     frontmatterField,
     tableField,
     mermaidField,
+    htmlBlockField,
     footnoteField,
     mathField,
     EditorView.atomicRanges.of(

@@ -16,9 +16,8 @@ import {
   CompletionResult,
   completionKeymap,
 } from "@codemirror/autocomplete";
-import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { foldEffect, foldedRanges, unfoldEffect, syntaxHighlighting, HighlightStyle } from "@codemirror/language";
-import { tags } from "@lezer/highlight";
+import { markdownLanguageSupport } from "../markdown/editor-language";
+import { foldEffect, foldedRanges, unfoldEffect, syntaxHighlighting } from "@codemirror/language";
 import type { App, ContextMenuItemSpec } from "../app";
 import { buildViewHeaderNavButtons, type View, type WorkspaceLeaf } from "../workspace";
 import { setIcon } from "../api/icons";
@@ -35,25 +34,6 @@ import { geodeCommentMarkerSyntax } from "../comments/marker-syntax";
 import { imageAttachmentHandlers } from "../markdown/attachment-handlers";
 import { inspectProperties } from "../properties/property-source";
 import { SyncConflictBannerSlot, type SyncConflictBannerInfo } from "../sync/conflict-banner";
-
-const mdHighlight = HighlightStyle.define([
-  { tag: tags.heading1, class: "cm-header-1" },
-  { tag: tags.heading2, class: "cm-header-2" },
-  { tag: tags.heading3, class: "cm-header-3" },
-  { tag: tags.heading4, class: "cm-header-4" },
-  { tag: tags.heading5, class: "cm-header-5" },
-  { tag: tags.heading6, class: "cm-header-6" },
-  { tag: tags.strong, class: "cm-strong" },
-  { tag: tags.emphasis, class: "cm-em" },
-  { tag: tags.strikethrough, class: "cm-strikethrough" },
-  { tag: tags.link, class: "cm-link" },
-  { tag: tags.url, class: "cm-url" },
-  { tag: tags.monospace, class: "cm-inline-code" },
-  { tag: tags.quote, class: "cm-quote" },
-  { tag: tags.list, class: "cm-list" },
-  { tag: tags.meta, class: "cm-meta" },
-  { tag: tags.comment, class: "cm-comment" },
-]);
 
 export type MarkdownMode = "live" | "source" | "reading";
 interface ReadingRefreshRequest {
@@ -410,8 +390,7 @@ export class MarkdownView implements View {
         // `geodeCommentMarkerSyntax` keeps a marker sitting on a line's first
         // content position from starting a CommonMark HTML block and swallowing
         // the rest of the line — see the note in `comments/marker-syntax.ts`.
-        markdown({ base: markdownLanguage, extensions: [geodeCommentMarkerSyntax] }),
-        syntaxHighlighting(mdHighlight),
+        markdownLanguageSupport([geodeCommentMarkerSyntax]),
         this.editingCompartment.of(
           this.mode !== "source"
             ? this.editingExtensions("live")
