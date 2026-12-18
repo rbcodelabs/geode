@@ -18,13 +18,22 @@ import {
 
 describe("resolveAutoUpdateGate — packaged builds are live by default", () => {
   it("is off when unpackaged", () => {
-    const gate = resolveAutoUpdateGate({}, false);
+    const gate = resolveAutoUpdateGate({}, false, "darwin");
     expect(gate.enabled).toBe(false);
     expect(gate.enabled === false && gate.reason).toContain("not packaged");
   });
 
   it("is on for a packaged build without an opt-in environment variable", () => {
-    expect(resolveAutoUpdateGate({}, true)).toEqual({ enabled: true });
+    expect(resolveAutoUpdateGate({}, true, "darwin")).toEqual({ enabled: true });
+  });
+
+  it.each(["win32", "linux"] as const)("is off for a packaged %s build (updater is macOS-only)", (platform) => {
+    const gate = resolveAutoUpdateGate({}, true, platform);
+    expect(gate.enabled).toBe(false);
+    expect(gate.enabled === false && gate.reason).toContain(platform);
+    const state = resolveUpdaterState({}, true, platform);
+    // gatePassed false: the electron-updater singleton must not even be touched.
+    expect(state).toMatchObject({ live: false, gatePassed: false });
   });
 });
 
@@ -32,7 +41,8 @@ describe("resolveUpdaterState — the single decision both entry points share", 
   it("is not live when the gate passes but the feed is rejected", () => {
     const state = resolveUpdaterState(
       { [UPDATE_FEED_URL_ENV]: "http://staging.internal/geode/" },
-      true
+      true,
+      "darwin"
     );
     expect(state.live).toBe(false);
     // gatePassed true ⇒ the singleton is reachable, so pin its defaults off.
@@ -42,17 +52,17 @@ describe("resolveUpdaterState — the single decision both entry points share", 
   });
 
   it("is live against the default feed when no override is set", () => {
-    expect(resolveUpdaterState({}, true)).toEqual({ live: true, feed: { kind: "default" } });
+    expect(resolveUpdaterState({}, true, "darwin")).toEqual({ live: true, feed: { kind: "default" } });
   });
 
   it("is live against a validated https override", () => {
     expect(
-      resolveUpdaterState({ [UPDATE_FEED_URL_ENV]: "https://u.example.com/" }, true)
+      resolveUpdaterState({ [UPDATE_FEED_URL_ENV]: "https://u.example.com/" }, true, "darwin")
     ).toEqual({ live: true, feed: { kind: "custom", url: "https://u.example.com/" } });
   });
 
   it("never reports the gate as passed when unpackaged", () => {
-    const state = resolveUpdaterState({ [UPDATE_FEED_URL_ENV]: "http://nope/" }, false);
+    const state = resolveUpdaterState({ [UPDATE_FEED_URL_ENV]: "http://nope/" }, false, "darwin");
     expect(state.live === false && state.gatePassed).toBe(false);
   });
 });

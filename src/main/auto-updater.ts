@@ -231,7 +231,7 @@ function runScheduledCheck(): void {
  */
 export function initAutoUpdater(): void {
   if (initialized) return;
-  const state = resolveUpdaterState(process.env, app.isPackaged);
+  const state = resolveUpdaterState(process.env, app.isPackaged, process.platform);
   if (!state.live) {
     if (state.gatePassed) {
       // Fail closed. We're in a packaged build but its feed was rejected, so the
@@ -290,7 +290,7 @@ export function initAutoUpdater(): void {
  * silent (the background-check behavior).
  */
 export async function checkForUpdatesManually(): Promise<{ status: "checking" | "disabled" }> {
-  const state = resolveUpdaterState(process.env, app.isPackaged);
+  const state = resolveUpdaterState(process.env, app.isPackaged, process.platform);
   if (!state.live) {
     // `state.reason` is written for a log line, not for an end user. Surface it
     // only when the gate passed and the FEED was rejected — that's an operator

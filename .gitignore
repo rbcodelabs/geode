@@ -44,3 +44,5 @@ ios/App/CapApp-SPM/.swiftpm/
 demo/out/
 demo/cache/
 demo/engine/node_modules/
+packaged-screenshots/
+packaged-results.json
