@@ -27,10 +27,17 @@ export type AutoUpdateGate =
  */
 export function resolveAutoUpdateGate(
   _env: Record<string, string | undefined>,
-  isPackaged: boolean
+  isPackaged: boolean,
+  platform: NodeJS.Platform
 ): AutoUpdateGate {
   if (!isPackaged) {
     return { enabled: false, reason: "app is not packaged (app.isPackaged === false)" };
+  }
+  // The updater is macOS-only: it is built around MacUpdater and the Developer
+  // ID-signed `latest-mac.yml` feed. The Windows installer is unsigned and
+  // ships no `latest.yml`, so there is nothing safe to update from there.
+  if (platform !== "darwin") {
+    return { enabled: false, reason: `auto-update is only supported on macOS (platform is ${platform})` };
   }
   return { enabled: true };
 }
@@ -102,9 +109,10 @@ export type UpdaterState =
  */
 export function resolveUpdaterState(
   env: Record<string, string | undefined>,
-  isPackaged: boolean
+  isPackaged: boolean,
+  platform: NodeJS.Platform
 ): UpdaterState {
-  const gate = resolveAutoUpdateGate(env, isPackaged);
+  const gate = resolveAutoUpdateGate(env, isPackaged, platform);
   if (!gate.enabled) return { live: false, gatePassed: false, reason: gate.reason };
 
   const feed = resolveUpdateFeedUrl(env[UPDATE_FEED_URL_ENV]);

@@ -61,7 +61,8 @@
     "proof:wiki-policy": "node scripts/proof-cli-policy.mts",
     "proof:wiki-cli:postgres": "npm run typecheck:headless && node scripts/run-wiki-cli-catalog-proof.mjs",
     "dist": "npm run build && electron-builder --mac",
-    "release": "npm run build && electron-builder --mac --publish always"
+    "release": "npm run build && electron-builder --mac --publish always",
+    "dist:win": "npm run build && electron-builder --win --x64 --publish never"
   },
   "keywords": [],
   "author": "",
@@ -178,6 +179,24 @@
       "notarize": true,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.inherit.plist"
+    },
+    "win": {
+      "icon": "resources/icon.png",
+      "forceCodeSigning": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Geode-Setup-${version}-x64.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
     }
   }
 }
