@@ -1,0 +1,164 @@
+name: Release (Windows, unsigned)
+
+# Builds an UNSIGNED Windows x64 NSIS installer, installs it silently, and
+# smoke-launches the installed app. Independent of release.yml (macOS): it
+# shares no job, secret, or environment with it, and never creates, edits,
+# publishes, or un-drafts a release.
+#
+# Attaching to a release: on a `v*` tag push (or a manual run that names a tag)
+# the installer is added with `gh release upload` ONLY when that release already
+# exists AND is published. release.yml verifies an exact asset inventory on its
+# draft before publishing, so touching the draft could fail the macOS release.
+# In every other case the installer is available only as a workflow artifact.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      attach_to_tag:
+        description: "Existing PUBLISHED release tag to attach the installer to (blank = workflow artifact only)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      # Must run before checkout: the runner's Git defaults to core.autocrlf=true.
+      - name: Keep LF line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Verify tag matches package version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "Tag $GITHUB_REF_NAME does not match package version v$version" >&2; exit 1; }
+
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Bundle
+        run: npm run build
+
+      - name: Package unsigned NSIS installer
+        shell: bash
+        env:
+          # Belt and braces: never pick up a signing identity on this job.
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          CSC_LINK: ""
+          WIN_CSC_LINK: ""
+        run: |
+          set -euo pipefail
+          npx electron-builder --win --x64 --publish never
+          ls -l release
+
+      - name: Resolve installer path
+        id: installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          file="release/Geode-Setup-${version}-x64.exe"
+          [[ -f "$file" ]] || { echo "Expected installer $file not found" >&2; ls -l release >&2; exit 1; }
+          echo "path=$file" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "$file")" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=$(stat -c %s "$file")" >> "$GITHUB_OUTPUT"
+          echo "### $(basename "$file")" >> "$GITHUB_STEP_SUMMARY"
+          echo "Size: $(stat -c %s "$file") bytes. Unsigned: Windows SmartScreen will warn." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Silent install
+        shell: pwsh
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP "GeodeInstall"
+          $installer = Resolve-Path "${{ steps.installer.outputs.path }}"
+          # NSIS: /S silent, /D= install dir (must be last, unquoted).
+          $p = Start-Process -FilePath $installer -ArgumentList "/S", "/D=$installDir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exited with code $($p.ExitCode)" }
+          $exe = Join-Path $installDir "Geode.exe"
+          if (-not (Test-Path $exe)) { Get-ChildItem $installDir -Recurse -Depth 1 | Out-String | Write-Host; throw "Geode.exe not found after install" }
+          "GEODE_PACKAGED_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Get-Item $exe | Format-List FullName, Length
+
+      - name: Launch smoke test (installed app)
+        shell: pwsh
+        env:
+          GEODE_SMOKE_STAY_UP_MS: "20000"
+        run: npm run test:packaged
+
+      - name: Advisory e2e subset against the dev build
+        # Advisory only: Geode's e2e suite has never run on Windows.
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GEODE_HEADLESS: "1"
+        run: npx playwright test tests/e2e/auto-theme.spec.ts tests/e2e/bookmarks.spec.ts --retries=0
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.installer.outputs.name }}
+          path: ${{ steps.installer.outputs.path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach installer to an existing published release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.attach_to_tag }}
+          INSTALLER: ${{ steps.installer.outputs.path }}
+          NAME: ${{ steps.installer.outputs.name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=""
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then tag="$GITHUB_REF_NAME"; else tag="${INPUT_TAG:-}"; fi
+          if [[ -z "$tag" ]]; then
+            echo "::notice::No release tag for this run; installer is available only as the workflow artifact."
+            exit 0
+          fi
+          # A manual run builds the dispatched ref, so make sure it is the tagged version.
+          version="$(node -p "require('./package.json').version")"
+          if [[ "$tag" != "v$version" ]]; then
+            echo "::warning::Built version v$version does not match tag $tag; not attaching. Dispatch from the tag ref."
+            exit 0
+          fi
+          # Drafts are listed (tag_name set) but must not be touched: release.yml owns them.
+          state="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | (if .draft then \"draft\" else \"published\" end)" | head -n1)"
+          case "$state" in
+            published) ;;
+            draft)
+              echo "::notice::Release $tag is still a draft (macOS release in progress). Not touching it; installer is available only as the workflow artifact. Re-run this workflow via workflow_dispatch with attach_to_tag=$tag after it is published."
+              exit 0 ;;
+            *)
+              echo "::notice::Release $tag does not exist yet. Installer is available only as the workflow artifact. Re-run via workflow_dispatch with attach_to_tag=$tag once it is published."
+              exit 0 ;;
+          esac
+          existing="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+          if grep -Fxq "$NAME" <<<"$existing"; then
+            echo "::notice::Release $tag already has $NAME; leaving it unchanged (no overwrite)."
+            exit 0
+          fi
+          # No --clobber: never overwrite an existing asset.
+          gh release upload "$tag" "$INSTALLER"
+          echo "Attached $NAME to $tag" >> "$GITHUB_STEP_SUMMARY"
