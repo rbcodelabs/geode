@@ -68,7 +68,7 @@
   "license": "MIT",
   "type": "commonjs",
   "devDependencies": {
-    "@capacitor/cli": "^8.5.0",
+    "@capacitor/cli": "^8.6.3",
     "@playwright/test": "^1.62.1",
     "@types/node": "^25.9.2",
     "@types/pg": "8.23.1",
