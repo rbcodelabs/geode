@@ -12,6 +12,8 @@ name: Release (Windows, unsigned)
 # In every other case the installer is available only as a workflow artifact.
 
 on:
+  pull_request:
+    paths: [".github/workflows/release-windows.yml"]
   push:
     tags: ["v*"]
   workflow_dispatch:
