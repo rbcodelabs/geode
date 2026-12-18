@@ -62,6 +62,7 @@
     "proof:wiki-cli:postgres": "npm run typecheck:headless && node scripts/run-wiki-cli-catalog-proof.mjs",
     "dist": "npm run build && electron-builder --mac",
     "release": "npm run build && electron-builder --mac --publish always",
+    "test:packaged": "playwright test -c playwright.packaged.config.ts",
     "dist:win": "npm run build && electron-builder --win --x64 --publish never"
   },
   "keywords": [],
