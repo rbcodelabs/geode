@@ -1,6 +1,6 @@
 # Live Preview walkthrough — gaps vs. a production Obsidian replacement
 
-Method: sample notes in `test-vault/Live Preview/` (01 typography/lists, 02 links/HTML,
+Method: sample notes in `docs/samples/live-preview/` (kept out of `test-vault/`, whose note count e2e specs assert on) (01 typography/lists, 02 links/HTML,
 03 code/math/mermaid/tables/callouts, 04 stress) rendered through the real `livePreview()`
 extension in a headless Chromium harness (stubbed `app`, no Electron — the sandbox lacked GTK libs).
 Not verified: frontmatter/properties UI, tables, mermaid, KaTeX CSS, image resolution, embeds,
