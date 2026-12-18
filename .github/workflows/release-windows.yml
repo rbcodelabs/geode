@@ -13,7 +13,11 @@ name: Release (Windows, unsigned)
 
 on:
   pull_request:
-    paths: [".github/workflows/release-windows.yml"]
+    paths:
+      - ".github/workflows/release-windows.yml"
+      - "tests/packaged/**"
+      - "playwright.packaged.config.ts"
+      - "src/sync-node/store-lock.ts"
   push:
     tags: ["v*"]
   workflow_dispatch:
@@ -106,7 +110,31 @@ jobs:
         shell: pwsh
         env:
           GEODE_SMOKE_STAY_UP_MS: "20000"
-        run: npm run test:packaged
+        run: npm run test:packaged -- launch-smoke.spec.ts
+
+      - name: Real-usage specs (installed app)
+        # Reported, not gating: these are the first-ever Windows runs of these flows. Results are in the
+        # step summary and the playwright-report artifact; flip continue-on-error off once they are green.
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GEODE_SCREENSHOT_DIR: ${{ github.workspace }}\packaged-screenshots
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}\packaged-results.json
+        run: npm run test:packaged -- usage.spec.ts --reporter=list,json
+
+      - name: Summarize real-usage results
+        if: always()
+        shell: pwsh
+        run: |
+          $f = Join-Path $env:GITHUB_WORKSPACE "packaged-results.json"
+          if (-not (Test-Path $f)) { "No results file; usage specs did not run." | Out-File $env:GITHUB_STEP_SUMMARY -Append; exit 0 }
+          $r = Get-Content $f -Raw | ConvertFrom-Json
+          "### Real-usage specs (installed Windows build)" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          function Walk($suite) {
+            foreach ($spec in $suite.specs) { "- $(if ($spec.ok) {'PASS'} else {'FAIL'}): $($spec.title)" | Out-File $env:GITHUB_STEP_SUMMARY -Append }
+            foreach ($child in $suite.suites) { Walk $child }
+          }
+          foreach ($s in $r.suites) { Walk $s }
 
       - name: Advisory e2e subset against the dev build
         # Advisory only: Geode's e2e suite has never run on Windows.
@@ -116,7 +144,28 @@ jobs:
           GEODE_HEADLESS: "1"
         run: npx playwright test tests/e2e/auto-theme.spec.ts tests/e2e/bookmarks.spec.ts --retries=0
 
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: windows-screenshots
+          path: packaged-screenshots
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload usage-spec results and traces
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: windows-usage-results
+          path: |
+            packaged-results.json
+            test-results
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Upload installer artifact
+        if: always() && steps.installer.outputs.path != ''
         uses: actions/upload-artifact@v5
         with:
           name: ${{ steps.installer.outputs.name }}
