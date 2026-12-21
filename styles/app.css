@@ -8798,3 +8798,18 @@ select.metadata-property-type { width: 28px; min-width: 28px; padding: 2px 0; fo
 .mod-settings [inert]:not(.sync-policy-note) {
   opacity: 0.5;
 }
+
+/* PDF viewer (internal plugin: internal-plugins/pdf) */
+.pdf-view { display: flex; flex: 1; flex-direction: column; min-height: 0; background: var(--background-secondary); }
+.pdf-toolbar { display: flex; align-items: center; gap: var(--size-4-1); padding: var(--size-4-1) var(--size-4-2); border-bottom: 1px solid var(--background-modifier-border); background: var(--background-primary); }
+.pdf-toolbar-button { min-width: 28px; }
+.pdf-page-input { width: 4em; text-align: right; }
+.pdf-page-count, .pdf-zoom-label { color: var(--text-muted); font-size: var(--font-ui-small); min-width: 3em; text-align: center; }
+.pdf-scroll { flex: 1; min-height: 0; overflow: auto; outline: none; }
+.pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 16px; width: max-content; min-width: 100%; box-sizing: border-box; }
+.pdf-page { position: relative; flex: none; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
+.pdf-page canvas { display: block; }
+.pdf-message { padding: var(--size-4-8); color: var(--text-muted); }
+.pdf-text-layer { position: absolute; inset: 0; overflow: clip; line-height: 1; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; }
+.pdf-text-layer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+.pdf-text-layer ::selection { background: rgba(0, 100, 255, 0.3); }
