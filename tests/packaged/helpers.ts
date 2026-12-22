@@ -209,8 +209,8 @@ async function dumpDiagnostics(testInfo: TestInfo): Promise<void> {
  * Register once per spec file. After every test: dump diagnostics if it failed, then close every app it
  * launched and delete its sandboxes. Cleanup is best effort so it can never replace the real failure.
  */
-export function registerFlowHooks(hooks: { afterEach: (fn: (fixtures: object, testInfo: TestInfo) => Promise<void>) => void }): void {
-  hooks.afterEach(async (_fixtures, testInfo) => {
+export function registerFlowHooks(hooks: Pick<typeof import("@playwright/test").test, "afterEach">): void {
+  hooks.afterEach(async ({}, testInfo) => {
     try {
       if (testInfo.status !== testInfo.expectedStatus) await dumpDiagnostics(testInfo);
     } catch (error) {
