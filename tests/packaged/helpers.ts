@@ -42,8 +42,11 @@ const allSandboxes: Sandbox[] = [];
 const allLaunches: Array<{ sandbox: Sandbox; launched: Launched }> = [];
 
 /** A throwaway user-data-dir plus vault. The vault path deliberately contains a space. */
-export function makeSandbox(label: string, seed?: (vaultDir: string) => void): Sandbox {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `geode-pkg-${label}-`));
+export function makeSandbox(label: string, seed?: (vaultDir: string) => void, options: { longPath?: boolean } = {}): Sandbox {
+  // On Windows os.tmpdir() is the 8.3 short form (C:\Users\RUNNER~1\...). `longPath` uses the canonical
+  // long form instead, so a flow can be run both ways to see whether the short name matters.
+  const tmp = options.longPath ? fs.realpathSync.native(os.tmpdir()) : os.tmpdir();
+  const root = fs.mkdtempSync(path.join(tmp, `geode-pkg-${label}-`));
   const userDataDir = path.join(root, "user data");
   const vaultDir = path.join(root, "My Vault");
   fs.mkdirSync(userDataDir, { recursive: true });
@@ -73,7 +76,16 @@ export async function launchGeode(
   options: { env?: Record<string, string>; extraArgs?: string[] } = {}
 ): Promise<Launched> {
   const env = { ...process.env, GEODE_HEADLESS: "1", ...options.env } as Record<string, string>;
-  const common = [`--user-data-dir=${sandbox.userDataDir}`, ...(options.extraArgs ?? [])];
+  // Test-side switches against hidden-window throttling: GEODE_HEADLESS creates the window with show:false, and
+  // Chromium then throttles requestAnimationFrame (~1/s measured on Windows CI), so rAF-driven views such as
+  // the graph layout never settle. These keep timers/frames running without showing or focusing a window.
+  const antiThrottle = [
+    "--disable-renderer-backgrounding",
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-features=CalculateNativeWinOcclusion",
+  ];
+  const common = [`--user-data-dir=${sandbox.userDataDir}`, ...antiThrottle, ...(options.extraArgs ?? [])];
   const app = packagedExe
     ? await electron.launch({ executablePath: packagedExe, args: common, env, timeout: 60_000 })
     : await electron.launch({ args: [repoRoot, ...common], cwd: repoRoot, env, timeout: 60_000 });
@@ -171,6 +183,9 @@ async function dumpDiagnostics(testInfo: TestInfo): Promise<void> {
     n += 1;
     lines.push(``, `## launch ${n} (${sandbox.root})`);
     lines.push("renderer console/page errors:", ...(launched.consoleErrors.length ? launched.consoleErrors.map((e) => `  ${e}`) : ["  (none)"]));
+    // The watcher's own diagnostics (backend, root, first raw events) are always included, never truncated away.
+    const watcherLines = launched.mainLog.filter((l) => l.includes("[vault-watcher]"));
+    lines.push("vault-watcher diagnostics:", ...(watcherLines.length ? watcherLines.map((l) => `  ${l}`) : ["  (none seen in main-process output)"]));
     lines.push("main process output (last 60):", ...launched.mainLog.slice(-60).map((l) => `  ${l}`));
     lines.push("vault tree:", ...listTree(sandbox.vaultDir).map((l) => `  ${l}`));
     for (const f of ["app.json", "workspace.json", "community.json"]) {

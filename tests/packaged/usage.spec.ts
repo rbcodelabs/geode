@@ -121,18 +121,55 @@ test("3a. external create/delete of files and folders reaches the file tree (wat
   await expect(rowFor(window, "Top Level.md")).toHaveCount(0, { timeout: 20_000 });
 });
 
-test("3b. an external edit to an existing note fires the vault 'modify' event with the new content", async () => {
-  const sb = makeSandbox("watch-modify", (v) => fs.writeFileSync(path.join(v, "Watched.md"), "original text\n"));
+/**
+ * Shared body of 3b. Also runs a CONTROL experiment: a plain Node `fs.watch(recursive)` started from the test
+ * process on the same directory. If the app sees nothing but the control does, the app drops events; if the
+ * control sees nothing too, Windows delivers none here (or the path form is the problem).
+ */
+async function externalModifyReachesVaultModel(label: string, longPath: boolean): Promise<void> {
+  const sb = makeSandbox(label, (v) => fs.writeFileSync(path.join(v, "Watched.md"), "original text\n"), { longPath });
   const { window } = await launchGeode(sb);
-  await appEval(window, (a) => {
-    (window as unknown as { __mods: string[] }).__mods = [];
-    a.vault.on("modify", (f: { path: string }) => (window as unknown as { __mods: string[] }).__mods.push(f.path));
-  });
-  fs.writeFileSync(path.join(sb.vaultDir, "Watched.md"), "changed on disk\n");
-  await expect
-    .poll(() => window.evaluate(() => (window as unknown as { __mods: string[] }).__mods), { timeout: 20_000 })
-    .toContain("Watched.md");
-  expect(await appEval(window, (a) => a.vault.read(a.vault.getFileByPath("Watched.md")))).toBe("changed on disk\n");
+  const controlEvents: string[] = [];
+  let control: fs.FSWatcher | undefined;
+  try {
+    control = fs.watch(sb.vaultDir, { recursive: true }, (eventType, filename) => controlEvents.push(`${eventType}:${String(filename)}`));
+    control.on("error", (error) => controlEvents.push(`error:${String(error)}`));
+  } catch (error) {
+    controlEvents.push(`control fs.watch threw: ${String(error)}`);
+  }
+  const rootInfo = `vaultDir=${sb.vaultDir} realpath.native=${fs.realpathSync.native(sb.vaultDir)} 8.3-short=${sb.vaultDir.includes("~")}`;
+  console.log(`3b [${label}] ${rootInfo}`);
+  try {
+    await appEval(window, (a) => {
+      (window as unknown as { __mods: string[] }).__mods = [];
+      a.vault.on("modify", (f: { path: string }) => (window as unknown as { __mods: string[] }).__mods.push(f.path));
+    });
+    fs.writeFileSync(path.join(sb.vaultDir, "Watched.md"), "changed on disk\n");
+    try {
+      await expect
+        .poll(() => window.evaluate(() => (window as unknown as { __mods: string[] }).__mods), { timeout: 20_000 })
+        .toContain("Watched.md");
+    } catch (error) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const report = `CONTROL fs.watch (test process, same dir) saw ${controlEvents.length} events: ${JSON.stringify(controlEvents.slice(0, 20))}\n${rootInfo}`;
+      console.log(report);
+      await test.info().attach("control-watch.txt", { body: report, contentType: "text/plain" });
+      throw new Error(`app received no vault 'modify' event. ${report}\n${String(error)}`);
+    }
+    expect(await appEval(window, (a) => a.vault.read(a.vault.getFileByPath("Watched.md")))).toBe("changed on disk\n");
+  } finally {
+    control?.close();
+  }
+}
+
+test("3b. an external edit to an existing note fires the vault 'modify' event with the new content", async () => {
+  await externalModifyReachesVaultModel("watch-modify", false);
+});
+
+// Same flow with the canonical long path (realpath.native), to show whether the 8.3 short name
+// (C:\Users\RUNNER~1\...) is a factor in the watcher or the config/IPC path handling.
+test("3b-long. same as 3b with the vault under the long (non-8.3) path", async () => {
+  await externalModifyReachesVaultModel("watch-modify-long", true);
 });
 
 test("3c. an external edit to a note that is open in the editor is picked up", async () => {
