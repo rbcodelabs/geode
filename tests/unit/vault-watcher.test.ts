@@ -468,3 +468,25 @@ describe("startVaultWatcher", () => {
     await h.watcher.close();
   });
 });
+
+describe("vault watcher diagnostics", () => {
+  it("logs backend, root and a bounded number of raw events with the [vault-watcher] prefix", () => {
+    const lines: string[] = [];
+    let deliver: ((relativePath: string | null) => void) | null = null;
+    const watcher = startVaultWatcher({
+      root: ROOT,
+      seed: [],
+      emit: () => {},
+      dependencies: {
+        watchRecursive(_root, onEvent) { deliver = onEvent; return { close: () => {} }; },
+        logger: { info: (message: string) => { lines.push(message); }, warn: () => {}, error: () => {} },
+      },
+    });
+    for (let index = 0; index < 100; index += 1) deliver!(`note-${index}.md`);
+    expect(lines.every((line) => line.startsWith("[vault-watcher] "))).toBe(true);
+    expect(lines.some((line) => line.includes("starting watcher") && line.includes('root="/vault"'))).toBe(true);
+    expect(lines.some((line) => line.includes("backend started: native-recursive"))).toBe(true);
+    expect(lines.filter((line) => line.includes("raw event #")).length).toBe(20);
+    expect(watcher.backend).toBe("native-recursive");
+  });
+});

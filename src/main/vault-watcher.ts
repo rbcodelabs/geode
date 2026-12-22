@@ -224,6 +224,8 @@ export function toVaultRelative(rawPath: string): string {
 }
 
 export interface VaultWatcherLogger {
+  /** Optional: diagnostics fall back to `warn` when a logger has no `info`. */
+  info?(message: string, ...details: unknown[]): void;
   warn(message: string, ...details: unknown[]): void;
   error(message: string, ...details: unknown[]): void;
 }
@@ -315,8 +317,27 @@ export function startVaultWatcher(options: VaultWatcherOptions): VaultWatcherHan
   let backend: VaultWatchBackend = "native-recursive";
   let close: () => Promise<void> | void = () => {};
 
+  // Cheap, bounded diagnostics (prefix "[vault-watcher]"): which backend started, the root in short and
+  // canonical form, any watcher error, and the first few raw OS events and emitted events. They exist to
+  // settle "does the OS deliver events here, and what paths do they carry" on platforms we cannot reproduce
+  // locally (Windows CI). No behaviour depends on them.
+  const DIAGNOSTIC_EVENT_LIMIT = 20;
+  let rawEventsLogged = 0;
+  let emissionsLogged = 0;
+  const diag = (message: string, ...details: unknown[]) => {
+    const log = dependencies.logger.info ?? dependencies.logger.warn;
+    try { log.call(dependencies.logger, `[vault-watcher] ${message}`, ...details); } catch { /* diagnostics must never throw */ }
+  };
+  const canonicalRoot = () => {
+    try { return fs.realpathSync.native(root); } catch (error) { return `(realpath failed: ${String(error)})`; }
+  };
+
   const emit = (event: VaultWatchEventName, relativePath: string) => {
     if (closed) return;
+    if (emissionsLogged < DIAGNOSTIC_EVENT_LIMIT) {
+      emissionsLogged += 1;
+      diag(`emit #${emissionsLogged}: ${event} ${JSON.stringify(relativePath)}`);
+    }
     options.emit(event, relativePath);
   };
 
@@ -370,6 +391,10 @@ export function startVaultWatcher(options: VaultWatcherOptions): VaultWatcherHan
 
   const onEvent = (rawPath: string | null) => {
     if (closed) return;
+    if (rawEventsLogged < DIAGNOSTIC_EVENT_LIMIT) {
+      rawEventsLogged += 1;
+      diag(`raw event #${rawEventsLogged}: filename=${JSON.stringify(rawPath)}`);
+    }
     if (rawPath === null) {
       // The OS dropped events (queue overflow). There is no path to
       // reconcile, and a full rescan on every overflow would be worse than
@@ -389,14 +414,17 @@ export function startVaultWatcher(options: VaultWatcherOptions): VaultWatcherHan
       reason,
     );
     backend = "chokidar";
+    diag(`switching to chokidar fallback because: ${String(reason)}`);
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
     const fallback = dependencies.startFallback(root, stabilityThresholdMs, emit);
     close = () => fallback.close();
   };
 
+  diag(`starting watcher: root=${JSON.stringify(root)} realpath=${JSON.stringify(canonicalRoot())} platform=${process.platform} seeded=${mirror.size}`);
   try {
     const watcher = dependencies.watchRecursive(root, onEvent, (error) => {
+      diag(`fs.watch error: ${String(error)}`);
       // A recursive watch that dies at runtime (inotify limits, an unmounted
       // volume) leaves the vault silently unwatched. Take the descriptor cost
       // over losing live updates entirely.
@@ -406,9 +434,12 @@ export function startVaultWatcher(options: VaultWatcherOptions): VaultWatcherHan
       activateFallback(error);
     });
     close = () => watcher.close();
+    diag("backend started: native-recursive");
   } catch (error) {
+    diag(`fs.watch(recursive) threw: ${String(error)}`);
     activateFallback(error);
   }
+  if ((backend as VaultWatchBackend) === "chokidar") diag("backend started: chokidar");
 
   return {
     get backend() { return backend; },

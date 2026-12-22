@@ -285,12 +285,13 @@ test("6. settings open, theme switches light/dark, and the choice persists acros
   await expect(window.locator("body.theme-light")).toHaveCount(1);
 });
 
+// Fixture manifests carry every field parseManifest requires (id, name, version, minAppVersion, description, author).
 // A local fake GitHub (same seam the dev e2e suite uses) keeps this test off the
 // public network: the plugin and theme come from a fixture, not the real catalog.
 async function startFakeGithub(): Promise<{ url: string; close: () => Promise<void> }> {
-  const pluginManifest = { id: "pkg-sample", name: "Packaged Sample Plugin", version: "1.0.0", minAppVersion: "0.1.0", author: "geode-tests" };
+  const pluginManifest = { id: "pkg-sample", name: "Packaged Sample Plugin", version: "1.0.0", minAppVersion: "0.1.0", description: "Fixture plugin for the packaged-app install flow.", author: "geode-tests" };
   const pluginMain = `const { Plugin } = require("obsidian");\nmodule.exports = class extends Plugin { onload() { window.__pkgSampleLoaded = true; } };\n`;
-  const themeManifest = { name: "Sample Theme", version: "1.0.0", author: "geode-tests" };
+  const themeManifest = { name: "Sample Theme", version: "1.0.0", description: "Fixture theme for the packaged-app install flow.", author: "geode-tests" };
   const themeCss = ":root { --sample-theme-marker: 1; }\n";
   const server = http.createServer((req, res) => {
     const url = req.url ?? "";
