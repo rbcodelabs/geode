@@ -42,6 +42,7 @@ import { SlashCommandsPlugin } from "./internal-plugins/slash-commands/slash-com
 import { SlidesPlugin } from "./internal-plugins/slides/slides-plugin";
 import { IcloudSyncPlugin } from "./internal-plugins/icloud-sync/icloud-sync-plugin";
 import { MermaidPlugin } from "./internal-plugins/mermaid/mermaid-plugin";
+import { PdfPlugin } from "./internal-plugins/pdf/pdf-plugin";
 import { OnboardingPlugin } from "./internal-plugins/onboarding/onboarding-plugin";
 import {
   LaunchRegistry,
@@ -2906,6 +2907,10 @@ export class App {
    * community plugin would. Created per vault open (see openVaultMeasured).
    */
   private mermaidPlugin?: MermaidPlugin;
+  /** PDF viewer, shipped as an internal plugin (see internal-plugins/pdf). */
+  private pdfPlugin?: PdfPlugin;
+  /** File extension -> view type, populated by `Plugin.registerExtensions`. */
+  private readonly fileViewTypes = new Map<string, string>();
   /**
    * Onboarding checklist + completeness score, an internal plugin. Loaded
    * before PluginManager.initialize() so vault plugins can register steps via
@@ -3177,6 +3182,21 @@ export class App {
    * (whose `.sortOrder` is settable); the handle itself is not what drives
    * dispatch — code blocks dispatch by language via `markdownProcessors`.
    */
+  /** Route files with these extensions to `viewType` (Obsidian `registerExtensions`). First registration wins. */
+  registerFileExtensions(exts: string[], viewType: string): void {
+    for (const ext of exts) {
+      const key = ext.toLowerCase().replace(/^\./, "");
+      if (!this.fileViewTypes.has(key)) this.fileViewTypes.set(key, viewType);
+    }
+  }
+
+  unregisterFileExtensions(exts: string[], viewType: string): void {
+    for (const ext of exts) {
+      const key = ext.toLowerCase().replace(/^\./, "");
+      if (this.fileViewTypes.get(key) === viewType) this.fileViewTypes.delete(key);
+    }
+  }
+
   registerMarkdownCodeBlockProcessor(
     lang: string,
     handler: MarkdownCodeBlockProcessor
@@ -4100,6 +4120,9 @@ export class App {
     this.mermaidPlugin?.unload();
     this.mermaidPlugin = new MermaidPlugin(this);
     this.mermaidPlugin.load();
+    this.pdfPlugin?.unload();
+    this.pdfPlugin = new PdfPlugin(this);
+    this.pdfPlugin.load();
 
     // Onboarding checklist (see internal-plugins/onboarding). Awaited so that
     // persisted state is loaded and `app.onboarding` is live before any vault
@@ -4869,6 +4892,8 @@ export class App {
     await this.workspace?.closeAllLeaves();
     await this.pluginManager?.dispose();
     this.mermaidPlugin?.unload();
+    this.pdfPlugin?.unload();
+    this.pdfPlugin = undefined;
     this.onboarding?.unload();
     this.onboarding = undefined;
     this.audioRecorderPlugin?.unload();
@@ -5504,6 +5529,17 @@ export class App {
       }
       const leaf = this.workspace.getLeaf(newTab, undefined, sourceLeaf);
       await this.openFileInLeaf(leaf, file);
+      return;
+    }
+    const viewType = this.fileViewTypes.get(file.extension.toLowerCase());
+    if (viewType && this.workspace.getViewFactory(viewType)) {
+      const existing = this.workspace.findLeafForFile(file.path);
+      if (existing && !newTab) {
+        existing.group.setActiveLeaf(existing);
+        return;
+      }
+      const leaf = this.workspace.getLeaf(newTab, undefined, sourceLeaf);
+      await leaf.runDocumentNavigation(() => leaf.setViewState({ type: viewType, state: { file: file.path }, active: true }));
       return;
     }
     this.notify(`Cannot open .${file.extension} files yet`);

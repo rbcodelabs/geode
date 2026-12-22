@@ -2066,7 +2066,10 @@ export abstract class Plugin extends GeodePlugin {
     (this.app as any).editorSuggests?.add(suggest);
     this.register(() => (this.app as any).editorSuggests?.delete(suggest));
   }
-  registerExtensions(_exts: string[], _viewType: string): void {}
+  registerExtensions(exts: string[], viewType: string): void {
+    this.app.registerFileExtensions(exts, viewType);
+    this.register(() => this.app.unregisterFileExtensions(exts, viewType));
+  }
 }
 
 // ---------------------------------------------------------------------------

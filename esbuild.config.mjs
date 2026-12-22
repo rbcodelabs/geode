@@ -170,6 +170,22 @@ const builds = [
     platform: "browser",
     format: "iife",
   },
+  // pdf.js (PDF viewer internal plugin): lazy chunk + classic-script worker.
+  // See src/renderer/vendor/pdfjs-entry.ts for why these are separate entries.
+  {
+    ...common,
+    entryPoints: ["src/renderer/vendor/pdfjs-entry.ts"],
+    outfile: "dist/pdfjs.js",
+    platform: "browser",
+    format: "iife",
+  },
+  {
+    ...common,
+    entryPoints: ["src/renderer/vendor/pdfjs-worker-entry.ts"],
+    outfile: "dist/pdf.worker.js",
+    platform: "browser",
+    format: "iife",
+  },
 ];
 
 const selectedBuilds = process.argv.includes("--mobile-only")

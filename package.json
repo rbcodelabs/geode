@@ -104,6 +104,7 @@
     "marked": "^18.0.5",
     "mermaid": "^12.2.0",
     "moment": "^2.31.0",
+    "pdfjs-dist": "^6.5.438",
     "pg": "8.23.0",
     "qrcode-generator": "^2.0.4",
     "yaml": "^2.9.0"
