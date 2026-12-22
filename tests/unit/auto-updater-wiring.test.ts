@@ -55,6 +55,7 @@ async function loadUpdater(): Promise<Updater> {
   return import("../../src/main/auto-updater");
 }
 
+const realPlatform = process.platform;
 const ENV_KEYS = [UPDATE_FEED_URL_ENV];
 const savedEnv = new Map<string, string | undefined>();
 
@@ -64,6 +65,8 @@ beforeEach(() => {
     delete process.env[key];
   }
   mocks.app.isPackaged = true;
+  // The updater is macOS-only (update-config.ts); pin the platform so these suites behave the same on any CI host.
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
   mocks.autoUpdater.autoDownload = true;
   mocks.autoUpdater.autoInstallOnAppQuit = true;
   mocks.autoUpdater.on.mockClear();
@@ -77,6 +80,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
   vi.clearAllTimers();
   vi.useRealTimers();
   for (const key of ENV_KEYS) {
@@ -158,6 +162,22 @@ describe("unpackaged builds", () => {
     vi.advanceTimersByTime(60 * 60 * 1000);
 
     expect(mocks.autoUpdater.on).not.toHaveBeenCalled();
+    expect(mocks.autoUpdater.checkForUpdates).not.toHaveBeenCalled();
+  });
+});
+
+describe("non-macOS packaged builds (e.g. the unsigned Windows installer)", () => {
+  it("never touches electron-updater: no handlers, no timers, no checks, even with a feed override", async () => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    process.env[UPDATE_FEED_URL_ENV] = "https://updates.example.com/geode/";
+    const { initAutoUpdater, checkForUpdatesManually } = await loadUpdater();
+
+    initAutoUpdater();
+    await expect(checkForUpdatesManually()).resolves.toEqual({ status: "disabled" });
+    vi.advanceTimersByTime(60 * 60 * 1000);
+
+    expect(mocks.autoUpdater.on).not.toHaveBeenCalled();
+    expect(mocks.autoUpdater.setFeedURL).not.toHaveBeenCalled();
     expect(mocks.autoUpdater.checkForUpdates).not.toHaveBeenCalled();
   });
 });
