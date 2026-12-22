@@ -86,6 +86,7 @@ import { writeJsonAtomic } from "./config-file";
 import { selectVaultWindowAction } from "./vault-window-selection";
 import { handleWatchdogPowerEvent, isRendererHeartbeatStale } from "./renderer-watchdog";
 import { listVaultFiles, type VaultFileEntry } from "./vault-files";
+import { configFilePath } from "./config-name";
 import { startVaultWatcher, type VaultWatcherHandle, type VaultWatchEventName } from "./vault-watcher";
 import { ArtifactRuntime, serializeArtifactRegistrationError } from "./artifact-runtime";
 import { ARTIFACT_SCHEME } from "../artifacts/security-policy";
@@ -1619,7 +1620,7 @@ function registerIpc() {
     if (!session) return null;
     try {
       return JSON.parse(
-        await fsp.readFile(path.join(session.root, ".geode", `${name}.json`), "utf8")
+        await fsp.readFile(configFilePath(session.root, name), "utf8")
       );
     } catch {
       return null;
@@ -1634,9 +1635,10 @@ function registerIpc() {
     await withVaultMutation(session.root, [dir], async () => {
       // `name` is caller-controlled: `policy`, `../.geode/policy` and
       // `Policy.` all land on the host-owned policy file.
-      await assertNotPolicyFile(session.root, path.join(dir, `${name}.json`), "write");
+      const file = configFilePath(session.root, name);
+      await assertNotPolicyFile(session.root, file, "write");
       await fsp.mkdir(dir, { recursive: true });
-      await writeJsonAtomic(path.join(dir, `${name}.json`), data);
+      await writeJsonAtomic(file, data);
     });
   });
 
