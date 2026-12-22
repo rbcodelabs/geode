@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
+import { _electron as electron, expect, type ElectronApplication, type Page, type TestInfo } from "@playwright/test";
 
 export const repoRoot = path.resolve(__dirname, "..", "..");
 
@@ -26,8 +26,20 @@ const screenshotDir = path.resolve(process.env.GEODE_SCREENSHOT_DIR ?? path.join
 export interface Sandbox {
   userDataDir: string;
   vaultDir: string;
+  root: string;
   cleanup(): void;
 }
+
+export interface Launched {
+  app: ElectronApplication;
+  window: Page;
+  consoleErrors: string[];
+  /** Everything the main process wrote to stdout/stderr or console. */
+  mainLog: string[];
+}
+
+const allSandboxes: Sandbox[] = [];
+const allLaunches: Array<{ sandbox: Sandbox; launched: Launched }> = [];
 
 /** A throwaway user-data-dir plus vault. The vault path deliberately contains a space. */
 export function makeSandbox(label: string, seed?: (vaultDir: string) => void): Sandbox {
@@ -38,17 +50,22 @@ export function makeSandbox(label: string, seed?: (vaultDir: string) => void): S
   fs.mkdirSync(vaultDir, { recursive: true });
   seed?.(vaultDir);
   fs.writeFileSync(path.join(userDataDir, "geode.json"), JSON.stringify({ recentVaults: [vaultDir], lastVault: vaultDir }));
-  return {
+  const sandbox: Sandbox = {
     userDataDir,
     vaultDir,
-    cleanup: () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
+    root,
+    // Best effort and never throws: on Windows a just-killed app can still hold handles for a moment,
+    // and a cleanup failure must not mask the test's own result (it did in the first Windows run).
+    cleanup: () => {
+      try {
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
+      } catch (error) {
+        console.warn(`sandbox cleanup failed (ignored): ${String(error)}`);
+      }
+    },
   };
-}
-
-export interface Launched {
-  app: ElectronApplication;
-  window: Page;
-  consoleErrors: string[];
+  allSandboxes.push(sandbox);
+  return sandbox;
 }
 
 export async function launchGeode(
@@ -60,22 +77,28 @@ export async function launchGeode(
   const app = packagedExe
     ? await electron.launch({ executablePath: packagedExe, args: common, env, timeout: 60_000 })
     : await electron.launch({ args: [repoRoot, ...common], cwd: repoRoot, env, timeout: 60_000 });
+  const mainLog: string[] = [];
+  app.on("console", (msg) => mainLog.push(`[main console.${msg.type()}] ${msg.text()}`));
+  app.process().stderr?.on("data", (chunk: Buffer) => mainLog.push(`[main stderr] ${chunk.toString().trimEnd()}`));
+  app.process().stdout?.on("data", (chunk: Buffer) => mainLog.push(`[main stdout] ${chunk.toString().trimEnd()}`));
   const window = await app.firstWindow();
   const consoleErrors: string[] = [];
   window.on("console", (msg) => {
     if (msg.type() === "error") consoleErrors.push(msg.text());
   });
   window.on("pageerror", (err) => consoleErrors.push(String(err)));
+  const launched: Launched = { app, window, consoleErrors, mainLog };
+  allLaunches.push({ sandbox, launched });
   await expect(window.locator(".workspace")).toBeVisible({ timeout: 45_000 });
   await window.waitForFunction(() => Boolean((window as unknown as { app?: { commands?: unknown } }).app?.commands));
-  return { app, window, consoleErrors };
+  return launched;
 }
 
-/** Full-window screenshot into the artifact folder. Never fails a test. */
+/** Full-window screenshot into the artifact folder. Never fails a test and cannot hang one. */
 export async function shot(window: Page, name: string): Promise<void> {
   try {
     fs.mkdirSync(screenshotDir, { recursive: true });
-    await window.screenshot({ path: path.join(screenshotDir, `${name}.png`) });
+    await withTimeout(window.screenshot({ path: path.join(screenshotDir, `${name}.png`), timeout: 8000 }), 10_000, `screenshot ${name}`);
   } catch (error) {
     console.warn(`screenshot ${name} failed: ${String(error)}`);
   }
@@ -94,8 +117,129 @@ export function appEval<T, A = undefined>(window: Page, fn: (app: any, arg: A) =
 }
 
 export async function closeQuietly(app: ElectronApplication): Promise<void> {
-  await app.close().catch(() => undefined);
+  await withTimeout(app.close(), 15_000, "app.close").catch(() => undefined);
 }
 
 /** Errors that mean Windows file locking got in the way. */
 export const FILE_LOCK_ERROR = /\b(EBUSY|EPERM|EACCES)\b/;
+
+function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    work,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)),
+  ]);
+}
+
+function listTree(dir: string, limit = 250): string[] {
+  const out: string[] = [];
+  const walk = (current: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch (e) {
+      out.push(`${current}: ${String(e)}`);
+      return;
+    }
+    for (const entry of entries) {
+      if (out.length >= limit) return;
+      const full = path.join(current, entry.name);
+      out.push(path.relative(dir, full) + (entry.isDirectory() ? "/" : ""));
+      if (entry.isDirectory()) walk(full);
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+function readHead(file: string, max = 4000): string {
+  try {
+    return fs.readFileSync(file, "utf8").slice(0, max);
+  } catch (e) {
+    return `(unreadable: ${String(e)})`;
+  }
+}
+
+/**
+ * Failure diagnostics, so one CI run is enough to explain a red test: renderer console errors, main-process
+ * output, vault tree, app.json / workspace.json, visible modal/notice text, and a screenshot whose capture
+ * cannot hang the run. Printed to the log and attached to the test.
+ */
+async function dumpDiagnostics(testInfo: TestInfo): Promise<void> {
+  const lines: string[] = [`# diagnostics for: ${testInfo.title}`];
+  let n = 0;
+  for (const { sandbox, launched } of allLaunches) {
+    n += 1;
+    lines.push(``, `## launch ${n} (${sandbox.root})`);
+    lines.push("renderer console/page errors:", ...(launched.consoleErrors.length ? launched.consoleErrors.map((e) => `  ${e}`) : ["  (none)"]));
+    lines.push("main process output (last 60):", ...launched.mainLog.slice(-60).map((l) => `  ${l}`));
+    lines.push("vault tree:", ...listTree(sandbox.vaultDir).map((l) => `  ${l}`));
+    for (const f of ["app.json", "workspace.json", "community.json"]) {
+      lines.push(`.geode/${f}: ${readHead(path.join(sandbox.vaultDir, ".geode", f))}`);
+    }
+    lines.push(`geode.json: ${readHead(path.join(sandbox.userDataDir, "geode.json"))}`);
+    try {
+      const page = launched.window;
+      const probe = await withTimeout(
+        page.evaluate(() => ({
+          visibility: document.visibilityState,
+          title: document.title,
+          modalStatus: document.querySelector(".community-status")?.textContent ?? null,
+          notices: [...document.querySelectorAll(".notice")].map((e) => e.textContent),
+          tabs: [...document.querySelectorAll(".workspace-split.mod-root .workspace-tab-header-inner-title")].map((e) => e.textContent),
+          bodyClass: document.body.className,
+        })),
+        5000,
+        "renderer probe"
+      );
+      lines.push(`renderer state: ${JSON.stringify(probe)}`);
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      const file = path.join(screenshotDir, `FAIL-${testInfo.title.replace(/[^a-z0-9]+/gi, "-").slice(0, 40)}-${n}.png`);
+      await withTimeout(page.screenshot({ path: file, timeout: 5000 }), 8000, "failure screenshot");
+      lines.push(`screenshot: ${file}`);
+    } catch (error) {
+      lines.push(`renderer probe/screenshot unavailable: ${String(error)}`);
+    }
+  }
+  const text = lines.join("\n");
+  console.log(text);
+  await testInfo.attach("diagnostics.txt", { body: text, contentType: "text/plain" }).catch(() => undefined);
+}
+
+/**
+ * Register once per spec file. After every test: dump diagnostics if it failed, then close every app it
+ * launched and delete its sandboxes. Cleanup is best effort so it can never replace the real failure.
+ */
+export function registerFlowHooks(hooks: { afterEach: (fn: (fixtures: object, testInfo: TestInfo) => Promise<void>) => void }): void {
+  hooks.afterEach(async (_fixtures, testInfo) => {
+    try {
+      if (testInfo.status !== testInfo.expectedStatus) await dumpDiagnostics(testInfo);
+    } catch (error) {
+      console.warn(`diagnostics failed: ${String(error)}`);
+    }
+    for (const { launched } of allLaunches) await closeQuietly(launched.app);
+    for (const { launched } of allLaunches) {
+      try {
+        launched.app.process().kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+    for (const sandbox of allSandboxes) sandbox.cleanup();
+    allLaunches.length = 0;
+    allSandboxes.length = 0;
+  });
+}
+
+/** Expand every ancestor folder of `folderPath` in the file explorer (collapsed folders render no children). */
+export async function revealFolder(window: Page, folderPath: string): Promise<void> {
+  let current = "";
+  for (const part of folderPath.split("/")) {
+    current = current ? `${current}/${part}` : part;
+    const wrapper = window.locator(`.nav-folder:has(> .nav-folder-title[data-path="${current}"])`);
+    await expect(wrapper).toBeVisible();
+    if (!/\bis-open\b/.test((await wrapper.getAttribute("class")) ?? "")) {
+      await window.locator(`.nav-folder-title[data-path="${current}"]`).click();
+      await expect(wrapper).toHaveClass(/\bis-open\b/);
+    }
+  }
+}
