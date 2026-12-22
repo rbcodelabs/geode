@@ -1813,7 +1813,7 @@ export function livePreview(
         if (!html.trim()) return false;
         // An HTML comment renders as nothing, like Reading view.
         if (node.name === "CommentBlock") {
-          if (to > doc.lineAt(node.from).to || /-->\s*$/.test(html)) decos.push(Decoration.replace({ block: true }).range(node.from, to));
+          if (to > doc.lineAt(node.from).to || /--!?>\s*$/.test(html)) decos.push(Decoration.replace({ block: true }).range(node.from, to));
           return false;
         }
         decos.push(Decoration.replace({ widget: new HtmlBlockWidget(html, app), block: true }).range(node.from, to));
