@@ -74,16 +74,44 @@ export function patchFrontmatterText(text: string, mutate: (fm: Record<string, u
   return text;
 }
 
-/** Read `file`, apply `mutate` to its frontmatter, and write the result back if it changed. */
-export async function patchFrontmatter(
+/** Pending frontmatter updates, per vault and then per file path. */
+const lanes: WeakMap<VaultWriter, Map<string, Promise<void>>> = new WeakMap();
+
+/**
+ * Read a file, apply mutate to its frontmatter, and write the result back if
+ * it changed.
+ *
+ * Updates to the same path of the same vault run one at a time, so that each
+ * one reads what the previous one wrote. This does not lock out direct
+ * Vault.modify calls, open editors, or other processes.
+ *
+ * beforeMutate guards the update: throwing from it cancels the write. It runs
+ * both when the update reaches the front of the queue and after the read.
+ */
+export function patchFrontmatter(
   vault: VaultWriter,
   file: TFile,
   mutate: (fm: Record<string, unknown>) => unknown,
   options?: DataWriteOptions,
   beforeMutate?: () => void,
 ): Promise<void> {
-  const text = await vault.read(file);
-  beforeMutate?.();
-  const updated = patchFrontmatterText(text, mutate);
-  if (updated !== text) await vault.modify(file, updated, options);
+  const lane: Map<string, Promise<void>> = lanes.get(vault) ?? new Map();
+  lanes.set(vault, lane);
+  const path = file.path;
+  const run = async (): Promise<void> => {
+    beforeMutate?.();
+    const text = await vault.read(file);
+    beforeMutate?.();
+    const updated = patchFrontmatterText(text, mutate);
+    if (updated !== text) await vault.modify(file, updated, options);
+  };
+  const previous = lane.get(path);
+  // An idle path starts at once; a failed update never blocks the next one.
+  const operation = previous ? previous.then(run) : run();
+  const tail = operation.then(() => undefined, () => undefined);
+  lane.set(path, tail);
+  void tail.then(() => {
+    if (lane.get(path) === tail) lane.delete(path);
+  });
+  return operation;
 }

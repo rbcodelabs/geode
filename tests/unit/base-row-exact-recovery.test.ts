@@ -1,14 +1,18 @@
 import { expect, it, vi } from "vitest";
 import { BaseView } from "../../src/renderer/views/base-view";
 import { RenderOwnership } from "../../src/renderer/workspaces/render-ownership";
+type Write = { resolve(): void; reject(error: Error): void };
+const captured = new WeakMap();
+const writes = (view: object): Write[] => captured.get(view);
 function fixture() {
   const view = Object.create(BaseView.prototype) as any;
-  const writes: { resolve(): void; reject(error: Error): void }[] = [];
+  const writes: Write[] = [];
   const owner = new RenderOwnership().create(view, { recover: failures => view.recoverNativeWrites(failures) });
   Object.assign(view, { file: { path: "Tasks.base" }, renderOwner: owner, rowFailures: new Map(), retainedNativeFailures: [], rowSubmissionSequence: 0, sourceEdit: null, vaultSwitching: false, sourcePersistsInFlight: new Set(), sourcePersistPaths: new Map(), tableView: { editIdentity: null, acknowledgeEdit: vi.fn() }, setSaveStatus: vi.fn(), runAndRender: vi.fn(), app: { notify: vi.fn(), vault: { read: async () => "---\npriority: 2\n---\nOriginal source\n", modify: vi.fn(() => new Promise<void>((resolve, reject) => writes.push({ resolve, reject }))) } } });
   const file = { path: "A.md" };
   async function start(path = file, column = "note.priority", text = "9") { const saving = view.editCell(path, column, text); await new Promise(resolve => setImmediate(resolve)); return { saving, write: writes.at(-1)! }; }
   async function fail(path = file, column = "note.priority") { const pending = await start(path, column); pending.write.reject(new Error("disk rejected")); await expect(pending.saving).rejects.toThrow("disk rejected"); }
+  captured.set(view, writes);
   return { view, owner, file, start, fail };
 }
 it("ordinary successful resubmission acknowledges its captured exact row failure", async () => {
@@ -33,7 +37,9 @@ it("a successful A resubmission preserves other-column, other-file and definitio
 });
 it("a failure arriving after same-key retry admission survives that successful retry", async () => {
   const { view, owner, start, fail } = fixture(); await fail(); const retry = await start(); const later = await start(undefined, undefined, "11");
-  later.write.reject(new Error("later rejected")); await expect(later.saving).rejects.toThrow(); retry.write.resolve(); await retry.saving;
+  // Writes to one note queue, so the later save reaches the disk after the retry.
+  retry.write.resolve(); await retry.saving; await new Promise(resolve => setImmediate(resolve));
+  writes(view).at(-1)!.reject(new Error("later rejected")); await expect(later.saving).rejects.toThrow("later rejected");
   expect(owner.hasUnacknowledgedWrites).toBe(true); expect([...view.rowFailures.values()][0].rawText).toBe("11");
 });
 it("a retained recovery callback cannot write after its Base file identity changes", async () => {
@@ -60,9 +66,11 @@ it.each(["rename", "conflict"])("refuses a %s introduced during the row read bef
   finish("---\npriority: 2\n---\nOriginal source\n");
   await expect(saving).rejects.toThrow(/changed/); expect(view.app.vault.modify).not.toHaveBeenCalled(); expect(owner.hasUnacknowledgedWrites).toBe(true);
 });
-it("retains the newest failed value when an older same-key write fails later", async () => {
+it("retains the newest failed value when queued same-key writes both fail", async () => {
   const { view, start } = fixture(); const older = await start(); const newer = await start(undefined, undefined, "11");
-  newer.write.reject(new Error("new rejected")); await expect(newer.saving).rejects.toThrow();
-  older.write.reject(new Error("old rejected")); await expect(older.saving).rejects.toThrow();
+  expect(view.app.vault.modify).toHaveBeenCalledOnce();
+  older.write.reject(new Error("old rejected")); await expect(older.saving).rejects.toThrow("old rejected");
+  await new Promise(resolve => setImmediate(resolve));
+  writes(view).at(-1)!.reject(new Error("new rejected")); await expect(newer.saving).rejects.toThrow("new rejected");
   expect([...view.rowFailures.values()][0].rawText).toBe("11");
 });
