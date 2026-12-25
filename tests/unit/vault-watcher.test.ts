@@ -484,9 +484,81 @@ describe("vault watcher diagnostics", () => {
     });
     for (let index = 0; index < 100; index += 1) deliver!(`note-${index}.md`);
     expect(lines.every((line) => line.startsWith("[vault-watcher] "))).toBe(true);
-    expect(lines.some((line) => line.includes("starting watcher") && line.includes('root="/vault"'))).toBe(true);
+    expect(lines.some((line) => line.includes("starting watcher") && line.includes('requested="/vault"'))).toBe(true);
     expect(lines.some((line) => line.includes("backend started: native-recursive"))).toBe(true);
     expect(lines.filter((line) => line.includes("raw event #")).length).toBe(20);
     expect(watcher.backend).toBe("native-recursive");
+  });
+});
+
+describe("vault watcher root canonicalization (Windows 8.3 short names)", () => {
+  const SHORT = "C:/Users/RUNNER~1/Temp/My Vault";
+  const LONG = "C:/Users/runneradmin/Temp/My Vault";
+
+  function run(realpath: (root: string) => string, options: { recursiveWatchThrows?: boolean } = {}) {
+    const lines: string[] = [];
+    const emitted: Array<[VaultWatchEventName, string]> = [];
+    const statted: string[] = [];
+    const calls: { watched: string[]; fallback: string[] } = { watched: [], fallback: [] };
+    let deliver: ((relativePath: string | null) => void) | null = null;
+    let fallbackEmit: ((event: VaultWatchEventName, relativePath: string) => void) | null = null;
+    const watcher = startVaultWatcher({
+      root: SHORT,
+      seed: seed("Watched.md"),
+      emit: (event, relativePath) => { emitted.push([event, relativePath]); },
+      stabilityThresholdMs: 0,
+      dependencies: {
+        realpath,
+        watchRecursive(root, onEvent) {
+          calls.watched.push(root);
+          if (options.recursiveWatchThrows) throw new Error("unsupported");
+          deliver = onEvent;
+          return { close: () => {} };
+        },
+        async statPath(absolutePath) { statted.push(absolutePath); return "file"; },
+        async readFolder() { return []; },
+        startFallback(root, _threshold, emit) { calls.fallback.push(root); fallbackEmit = emit; return { close: () => {} }; },
+        logger: { info: (message: string) => { lines.push(message); }, warn: (message: string) => { lines.push(message); }, error: () => {} },
+      },
+    });
+    return { watcher, lines, emitted, statted, calls, deliver: (p: string | null) => deliver!(p), fallbackEmit: (e: VaultWatchEventName, p: string) => fallbackEmit!(e, p) };
+  }
+
+  it("starts the recursive watch on the canonical (long) root, not the short one", async () => {
+    const h = run(() => LONG);
+    expect(h.calls.watched).toEqual([LONG]);
+    expect(h.lines.some((line) => line.includes("canonical root differs") && line.includes(SHORT) && line.includes(LONG))).toBe(true);
+    await h.watcher.close();
+  });
+
+  it("maps events relative to the canonical root back to vault-relative paths and stats them under that root", async () => {
+    const h = run(() => LONG);
+    h.deliver("Watched.md");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await h.watcher.idle();
+    expect(h.emitted).toEqual([["modify", "Watched.md"]]);
+    expect(h.statted.map((p) => p.split(sep).join("/"))).toEqual([`${LONG}/Watched.md`]);
+    await h.watcher.close();
+  });
+
+  it("hands the chokidar fallback the same canonical root", async () => {
+    const h = run(() => LONG, { recursiveWatchThrows: true });
+    expect(h.calls.fallback).toEqual([LONG]);
+    expect(h.watcher.backend).toBe("chokidar");
+    await h.watcher.close();
+  });
+
+  it("falls back to the requested root, and says so, when realpath throws", async () => {
+    const h = run(() => { throw new Error("ENOENT"); });
+    expect(h.calls.watched).toEqual([SHORT]);
+    expect(h.lines.some((line) => line.includes("realpath") && line.includes("failed") && line.includes("ENOENT"))).toBe(true);
+    await h.watcher.close();
+  });
+
+  it("does not log a difference when the root is already canonical", async () => {
+    const h = run((root) => root);
+    expect(h.calls.watched).toEqual([SHORT]);
+    expect(h.lines.some((line) => line.includes("canonical root differs"))).toBe(false);
+    await h.watcher.close();
   });
 });

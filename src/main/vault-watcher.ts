@@ -232,6 +232,13 @@ export interface VaultWatcherLogger {
 
 export interface VaultWatcherDependencies {
   /** Start one recursive watch. Must throw when the platform cannot do it. */
+  /**
+   * Canonical form of the vault root (default `fs.realpathSync.native`). The recursive watch must be started on
+   * it: on Windows, Node's `fs.watch(recursive)` given an 8.3 short path (`C:\\Users\\RUNNER~1\\...`) reports
+   * filenames with a prefix of the long path's extra characters ("lt\\Watched.md"), so every event was dropped.
+   * May throw; the caller then keeps the original root.
+   */
+  realpath(root: string): string;
   watchRecursive(root: string, onEvent: (relativePath: string | null) => void, onError: (error: unknown) => void): { close(): void };
   statPath(absolutePath: string): Promise<VaultPathKind>;
   readFolder(absolutePath: string): Promise<Array<{ name: string; kind: VaultPathKind }>>;
@@ -257,6 +264,7 @@ export interface VaultWatcherHandle {
 }
 
 const defaultDependencies: VaultWatcherDependencies = {
+  realpath: (root) => fs.realpathSync.native(root),
   watchRecursive(root, onEvent, onError) {
     const watcher = fs.watch(root, { recursive: true, persistent: true }, (_eventType, filename) => {
       onEvent(filename === null || filename === undefined ? null : filename.toString());
@@ -309,7 +317,7 @@ const defaultDependencies: VaultWatcherDependencies = {
 export function startVaultWatcher(options: VaultWatcherOptions): VaultWatcherHandle {
   const dependencies: VaultWatcherDependencies = { ...defaultDependencies, ...options.dependencies };
   const stabilityThresholdMs = options.stabilityThresholdMs ?? DEFAULT_STABILITY_THRESHOLD_MS;
-  const root = options.root;
+  const requestedRoot = options.root;
   const mirror = new VaultPathMirror(options.seed);
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const inFlight = new Set<Promise<void>>();
@@ -328,9 +336,18 @@ export function startVaultWatcher(options: VaultWatcherOptions): VaultWatcherHan
     const log = dependencies.logger.info ?? dependencies.logger.warn;
     try { log.call(dependencies.logger, `[vault-watcher] ${message}`, ...details); } catch { /* diagnostics must never throw */ }
   };
-  const canonicalRoot = () => {
-    try { return fs.realpathSync.native(root); } catch (error) { return `(realpath failed: ${String(error)})`; }
-  };
+  // Everything below (the watch, the fallback, every stat/readdir that joins an event path back onto disk, and
+  // `path.relative` in the fallback) uses this ONE root, so event paths stay consistent with what is watched.
+  // Never throws: if the root cannot be canonicalized we keep the requested one.
+  const root = (() => {
+    try {
+      return dependencies.realpath(requestedRoot);
+    } catch (error) {
+      diag(`realpath(${JSON.stringify(requestedRoot)}) failed, watching the requested root: ${String(error)}`);
+      return requestedRoot;
+    }
+  })();
+  if (root !== requestedRoot) diag(`canonical root differs from requested: requested=${JSON.stringify(requestedRoot)} canonical=${JSON.stringify(root)}`);
 
   const emit = (event: VaultWatchEventName, relativePath: string) => {
     if (closed) return;
@@ -421,7 +438,7 @@ export function startVaultWatcher(options: VaultWatcherOptions): VaultWatcherHan
     close = () => fallback.close();
   };
 
-  diag(`starting watcher: root=${JSON.stringify(root)} realpath=${JSON.stringify(canonicalRoot())} platform=${process.platform} seeded=${mirror.size}`);
+  diag(`starting watcher: requested=${JSON.stringify(requestedRoot)} watching=${JSON.stringify(root)} platform=${process.platform} seeded=${mirror.size}`);
   try {
     const watcher = dependencies.watchRecursive(root, onEvent, (error) => {
       diag(`fs.watch error: ${String(error)}`);
