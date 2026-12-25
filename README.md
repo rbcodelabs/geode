@@ -19,7 +19,7 @@ Wikilinks, backlinks, graph view, live preview, and support for Obsidian-style c
 - **Agent-friendly.** Inline comment threads with human/agent attribution, plus a headless `geode-wiki` CLI for scripts and AI tools.
 - **Private by default.** No telemetry-driven account wall. Secrets live in your OS keychain.
 
-> ⚠️ Early alpha (v0.31.2). The core loop works, but many features are still on the [roadmap](docs/spec/00-overview.md). macOS (Apple Silicon) builds only for now.
+> ⚠️ Early alpha (v0.31.2). The core loop works, but many features are still on the [roadmap](docs/spec/00-overview.md). macOS (Apple Silicon) is the supported platform; an unsigned Windows x64 pre-release installer is being set up (see [Install](#install)).
 
 ## Quick start
 
@@ -52,8 +52,25 @@ If Geode is useful to you, a ⭐ helps other people find it.
 
 Prebuilt macOS installers (dmg + zip, Apple Silicon only) are published on
 the [Releases page](https://github.com/rbcodelabs/geode/releases) whenever a
-`v*` tag is pushed. Windows and Linux builds aren't set up yet — see the
-[roadmap](docs/spec/00-overview.md) item for packaging.
+`v*` tag is pushed. An unsigned Windows x64 installer is a pre-release (see
+[Windows](#windows-unsigned-pre-release) below). There is no Linux build.
+
+### Windows (unsigned pre-release)
+
+A Windows x64 NSIS installer, `Geode-Setup-<version>-x64.exe`, is built by the
+`release-windows.yml` workflow. It is **not code-signed**, and Windows support
+is a pre-release: expect rough edges, and note it has had far less testing than
+macOS.
+
+1. Download `Geode-Setup-<version>-x64.exe` from the Releases page (or from the
+   `release-windows` workflow run's artifacts).
+2. Run it. Windows SmartScreen will show "Windows protected your PC / unrecognized
+   app". Click **More info**, then **Run anyway**.
+3. Choose an install location and finish the installer.
+
+There is no in-app auto-update on Windows; install a newer `Geode-Setup-*.exe`
+over the old one to update. Intel/ARM Windows, 32-bit Windows, and Linux are not
+built.
 
 ### Install via Homebrew
 
@@ -331,6 +348,16 @@ and staples the Apple Silicon macOS build. It uploads into a draft and publishes
 only after the complete artifact inventory is present. A protected
 `macos-release` environment must approve credential access. A manual Actions
 run (`workflow_dispatch`) builds and verifies without publishing.
+
+`.github/workflows/release-windows.yml` is independent of that workflow. It
+builds the unsigned installer, silently installs it on a `windows-latest`
+runner, launches the installed app and checks the main window stays up (the
+`tests/packaged` Playwright smoke, `npm run test:packaged`), and uploads the
+installer as a workflow artifact. It attaches the `.exe` to a release only when
+that release is already published (it never touches the macOS draft, whose
+asset inventory is checked exactly) and never overwrites an existing asset.
+Locally: `npm run dist:win` (needs a Windows host or Wine for the full NSIS
+build).
 
 ## Documentation
 

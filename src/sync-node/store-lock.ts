@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
+import { uptime } from "node:os";
 import { join } from "node:path";
 import { abortError, SyncStoreError } from "./store-errors";
 
@@ -29,12 +30,36 @@ const BREAK_DIR = ".lock.break";
 const OWNERLESS_GRACE_MS = 5_000;
 const BREAK_LOCK_MAX_AGE_MS = 30_000;
 
+const WINDOWS_BOOT_PREFIX = "win:";
+/**
+ * Windows has no cheap boot-id source, so the id is the estimated boot time
+ * (`now - uptime`). Two processes of the same boot estimate it a few ms apart
+ * (clock adjustments and sleep can widen that), so ids are compared with a
+ * tolerance rather than for equality. Pure, for unit testing.
+ */
+export function windowsBootId(nowMs: number, uptimeSeconds: number): string {
+  return `${WINDOWS_BOOT_PREFIX}${Math.round(nowMs - uptimeSeconds * 1000)}`;
+}
+/** Wide enough that clock jitter never splits one boot; a missed reboot just falls back to pid liveness. */
+const WINDOWS_BOOT_TOLERANCE_MS = 5 * 60_000;
+
+/** True only when both ids are known and provably from different boots. */
+export function bootIdsDiffer(a: string, b: string): boolean {
+  if (a === "unknown" || b === "unknown" || a === b) return false;
+  if (a.startsWith(WINDOWS_BOOT_PREFIX) && b.startsWith(WINDOWS_BOOT_PREFIX)) {
+    const diff = Math.abs(Number(a.slice(WINDOWS_BOOT_PREFIX.length)) - Number(b.slice(WINDOWS_BOOT_PREFIX.length)));
+    return Number.isFinite(diff) && diff > WINDOWS_BOOT_TOLERANCE_MS;
+  }
+  return true;
+}
+
 let cachedBootId: string | undefined;
 export function currentBootId(): string {
   if (cachedBootId !== undefined) return cachedBootId;
   let id = "unknown";
   try {
     if (process.platform === "linux") id = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    else if (process.platform === "win32") id = windowsBootId(Date.now(), uptime());
     else if (process.platform === "darwin" || process.platform.endsWith("bsd")) id = execFileSync("sysctl", ["-n", "kern.boottime"], { encoding: "utf8", timeout: 2000 }).trim();
   } catch { /* fall through to "unknown": staleness then relies on pid liveness alone */ }
   return cachedBootId = id;
@@ -63,7 +88,7 @@ async function isStale(lockPath: string, owner: LockOwner | null): Promise<boole
     try { return Date.now() - (await stat(lockPath)).mtimeMs > OWNERLESS_GRACE_MS; } catch { return false; }
   }
   const boot = currentBootId();
-  if (owner.bootId !== boot && owner.bootId !== "unknown" && boot !== "unknown") return true;
+  if (bootIdsDiffer(owner.bootId, boot)) return true;
   return !pidAlive(owner.pid);
 }
 
