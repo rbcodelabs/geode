@@ -3,17 +3,6 @@ import { patchFrontmatter } from "./frontmatter-io";
 import { isTFile, type TAbstractFile, type TFile, type TFolder } from "./types";
 import type { DataWriteOptions, Vault } from "./vault";
 
-const frontmatterQueues = new WeakMap<Vault, Map<string, Promise<void>>>();
-
-function queueFor(vault: Vault): Map<string, Promise<void>> {
-  let queue = frontmatterQueues.get(vault);
-  if (!queue) {
-    queue = new Map();
-    frontmatterQueues.set(vault, queue);
-  }
-  return queue;
-}
-
 /**
  * Non-visual file operations exposed to hosted plugins. Preference-dependent
  * attachment placement remains intentionally outside this bounded
@@ -46,9 +35,9 @@ export class FileManager {
   }
 
   /**
-   * Mutate a Markdown file's YAML frontmatter without losing concurrent
-   * processFrontMatter updates in this renderer runtime. The queue is shared
-   * by all FileManager instances for the same Vault, but it does not lock out
+   * Mutate the YAML frontmatter of a Markdown file without losing concurrent
+   * frontmatter updates in this renderer runtime. patchFrontmatter queues them
+   * per Vault and path (shared with Base cell saves), but it does not lock out
    * direct Vault.modify calls or external filesystem writers.
    */
   async processFrontMatter(
@@ -58,20 +47,9 @@ export class FileManager {
   ): Promise<void> {
     this.validateFrontmatterFile(file);
     const path = file.path;
-    const queue = queueFor(this.app.vault);
-    const previous = queue.get(path) ?? Promise.resolve();
-    const operation = previous.catch(() => undefined).then(async () => {
+    await patchFrontmatter(this.app.vault, file, fn, options, () => {
       this.validateFrontmatterFile(file, path);
-      await patchFrontmatter(this.app.vault, file, fn, options, () => {
-        this.validateFrontmatterFile(file, path);
-      });
     });
-    const recoveredTail = operation.then(() => undefined, () => undefined);
-    queue.set(path, recoveredTail);
-    void recoveredTail.then(() => {
-      if (queue.get(path) === recoveredTail) queue.delete(path);
-    });
-    return operation;
   }
 
   private validateFrontmatterFile(file: TFile, expectedPath = file?.path): void {
