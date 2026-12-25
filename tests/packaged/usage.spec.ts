@@ -12,8 +12,11 @@ import {
   mod,
   registerFlowHooks,
   repoRoot,
+  mainProcessDiagnostics,
+  rendererProbeReport,
   revealFolder,
   shot,
+  startLongTaskProbe,
   skipReason,
 } from "./helpers";
 
@@ -58,10 +61,10 @@ test("1. opens a vault and shows the file tree", async () => {
   await shot(window, "01-vault-open");
 });
 
-test("2. creates a note with a wikilink, saves it to disk, and shows the backlink", async () => {
-  const sb = makeSandbox("note", (v) => {
+async function noteWithWikilink(label: string, longPath: boolean): Promise<void> {
+  const sb = makeSandbox(label, (v) => {
     fs.writeFileSync(path.join(v, "Target Note.md"), "# Target\n");
-  });
+  }, { longPath });
   const { window } = await launchGeode(sb);
   // Real vault API creates the file in a subfolder whose name has a space.
   await appEval(window, async (a) => {
@@ -78,7 +81,7 @@ test("2. creates a note with a wikilink, saves it to disk, and shows the backlin
   await editor.click();
   await window.keyboard.type("# Heading\n\nSee [[Target Note", { delay: 15 });
   await window.keyboard.type("]] for details.\nSecond line", { delay: 15 });
-  await shot(window, "02-editor-with-content");
+  await shot(window, `02-editor-with-content${longPath ? "-long" : ""}`);
 
   const file = path.join(sb.vaultDir, "Sub Folder", "My Note.md");
   await expect.poll(() => fs.existsSync(file) && fs.readFileSync(file, "utf8"), { timeout: 15_000 }).toMatch(/\[\[Target Note\]\]/);
@@ -102,13 +105,21 @@ test("2. creates a note with a wikilink, saves it to disk, and shows the backlin
   await expect(
     window.locator(".workspace-sidebar.mod-right .sidebar-view.mod-active .pane-section-header", { hasText: /Linked mentions \(2\)/ })
   ).toBeVisible({ timeout: 15_000 });
-  await shot(window, "02-backlinks");
+  await shot(window, `02-backlinks${longPath ? "-long" : ""}`);
+}
+
+test("2. creates a note with a wikilink, saves it to disk, and shows the backlink", async () => {
+  await noteWithWikilink("noteWithWikilink", false);
+});
+
+test("2-long. same as 2 with the vault under the long (non-8.3) path", async () => {
+  await noteWithWikilink("noteWithWikilink-long", true);
 });
 
 // Flow 3 is split in three so a failure says WHERE file watching breaks: (a) the OS watcher reaching the
 // tree, (b) the change reaching the vault model, (c) an open editor reloading it.
-test("3a. external create/delete of files and folders reaches the file tree (watcher)", async () => {
-  const sb = makeSandbox("watch-tree");
+async function externalTreeChanges(label: string, longPath: boolean): Promise<void> {
+  const sb = makeSandbox(label, undefined, { longPath });
   const { window } = await launchGeode(sb);
   fs.mkdirSync(path.join(sb.vaultDir, "External Dir"));
   fs.writeFileSync(path.join(sb.vaultDir, "External Dir", "From Outside.md"), "# hi\n");
@@ -119,6 +130,14 @@ test("3a. external create/delete of files and folders reaches the file tree (wat
   fs.rmSync(path.join(sb.vaultDir, "Top Level.md"));
   await expect(window.locator('.nav-folder-title[data-path="External Dir"]')).toHaveCount(0, { timeout: 20_000 });
   await expect(rowFor(window, "Top Level.md")).toHaveCount(0, { timeout: 20_000 });
+}
+
+test("3a. external create/delete of files and folders reaches the file tree (watcher)", async () => {
+  await externalTreeChanges("externalTreeChanges", false);
+});
+
+test("3a-long. same as 3a with the vault under the long (non-8.3) path", async () => {
+  await externalTreeChanges("externalTreeChanges-long", true);
 });
 
 /**
@@ -172,14 +191,22 @@ test("3b-long. same as 3b with the vault under the long (non-8.3) path", async (
   await externalModifyReachesVaultModel("watch-modify-long", true);
 });
 
-test("3c. an external edit to a note that is open in the editor is picked up", async () => {
-  const sb = makeSandbox("watch-editor", (v) => fs.writeFileSync(path.join(v, "Watched.md"), "original text\n"));
+async function externalEditInOpenEditor(label: string, longPath: boolean): Promise<void> {
+  const sb = makeSandbox(label, (v) => fs.writeFileSync(path.join(v, "Watched.md"), "original text\n"), { longPath });
   const { window } = await launchGeode(sb);
   await rowFor(window, "Watched.md").click();
   const editor = window.locator(".workspace-split.mod-root .cm-content").first();
   await expect(editor).toContainText("original text");
   fs.writeFileSync(path.join(sb.vaultDir, "Watched.md"), "changed on disk\n");
   await expect(editor).toContainText("changed on disk", { timeout: 20_000 });
+}
+
+test("3c. an external edit to a note that is open in the editor is picked up", async () => {
+  await externalEditInOpenEditor("externalEditInOpenEditor", false);
+});
+
+test("3c-long. same as 3c with the vault under the long (non-8.3) path", async () => {
+  await externalEditInOpenEditor("externalEditInOpenEditor-long", true);
 });
 
 test("4. renames and deletes notes (paths with spaces) without file-lock errors", async () => {
@@ -230,9 +257,12 @@ test("4. renames and deletes notes (paths with spaces) without file-lock errors"
   expect(lockErrors, `file-lock errors: ${lockErrors.join("\n")}`).toEqual([]);
 });
 
-test("5. graph view opens and renders nodes", async () => {
-  const sb = makeSandbox("graph", copyFixtureVault);
-  const { window } = await launchGeode(sb);
+/** Shared by 5 and 5-nogpu. Same strict assertion; `extraArgs` is the only difference. */
+async function graphRendersNodes(label: string, extraArgs: string[]): Promise<void> {
+  const sb = makeSandbox(label, copyFixtureVault);
+  const launched = await launchGeode(sb, { extraArgs });
+  const { window } = launched;
+  await startLongTaskProbe(window);
   await rowFor(window, "Welcome.md").click();
   await window.keyboard.press(`${mod}+g`);
   const graph = window.locator(".workspace-sidebar.mod-right .graph-view");
@@ -242,13 +272,14 @@ test("5. graph view opens and renders nodes", async () => {
   await expect(graph).toHaveAttribute("data-graph-edge-count", "5");
 
   // Node positions are published only once the force layout settles (or after 600 ticks), and the layout
-  // advances one tick per requestAnimationFrame. The first Windows run timed out at 5s with the counts
-  // already correct, so measure the frame rate of this hidden window and allow the 600-tick worst case.
+  // advances one tick per requestAnimationFrame. Measure the frame rate, then report main-thread blocking
+  // (long tasks), GPU status and window state so a slow layout can be attributed to the GPU/compositor
+  // (compare with 5-nogpu) or to the main thread being busy.
   const fps = await window.evaluate(
     () => new Promise<number>((resolve) => {
       let frames = 0;
       const start = performance.now();
-      // If rAF never fires (hidden window), report 0 instead of hanging the test.
+      // If rAF never fires, report what we counted instead of hanging the test.
       setTimeout(() => resolve(frames), 1500);
       const tick = () => {
         frames += 1;
@@ -258,18 +289,38 @@ test("5. graph view opens and renders nodes", async () => {
       requestAnimationFrame(tick);
     })
   );
-  console.log(`graph test: requestAnimationFrame rate in this window = ${fps}/s (visibility ${await window.evaluate(() => document.visibilityState)})`);
+  const report = async (when: string) => {
+    const text = `graph test [${label}] ${when}: rAF=${fps}/s renderer=${await rendererProbeReport(window)} main=${await mainProcessDiagnostics(launched)}`;
+    console.log(text);
+    await test.info().attach(`graph-health-${when}.txt`, { body: text, contentType: "text/plain" });
+  };
   test.info().annotations.push({ type: "raf-fps", description: String(fps) });
-  await expect
-    .poll(
-      async () => {
-        const raw = await graph.getAttribute("data-graph-node-positions");
-        return raw ? Object.keys(JSON.parse(raw)).length : 0;
-      },
-      { timeout: 45_000, message: `node positions never published (rAF ${fps}/s)` }
-    )
-    .toBe(5);
-  await shot(window, "05-graph");
+  await report("after-rAF-measurement");
+  try {
+    await expect
+      .poll(
+        async () => {
+          const raw = await graph.getAttribute("data-graph-node-positions");
+          return raw ? Object.keys(JSON.parse(raw)).length : 0;
+        },
+        { timeout: 45_000, message: `node positions never published (rAF ${fps}/s)` }
+      )
+      .toBe(5);
+  } catch (error) {
+    await report("at-failure");
+    throw error;
+  }
+  await report("settled");
+  await shot(window, `05-graph-${label}`);
+}
+
+test("5. graph view opens and renders nodes", async () => {
+  await graphRendersNodes("graph", []);
+});
+
+// Same assertion with the GPU disabled: separates a GPU/compositor problem from the layout blocking the main thread.
+test("5-nogpu. graph view opens and renders nodes (--disable-gpu)", async () => {
+  await graphRendersNodes("graph-nogpu", ["--disable-gpu"]);
 });
 
 test("5b. graph view renders at 2x device scale factor (high-DPI approximation)", async () => {

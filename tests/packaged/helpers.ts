@@ -93,6 +93,15 @@ export async function launchGeode(
   app.on("console", (msg) => mainLog.push(`[main console.${msg.type()}] ${msg.text()}`));
   app.process().stderr?.on("data", (chunk: Buffer) => mainLog.push(`[main stderr] ${chunk.toString().trimEnd()}`));
   app.process().stdout?.on("data", (chunk: Buffer) => mainLog.push(`[main stdout] ${chunk.toString().trimEnd()}`));
+  // Record crashes of the GPU/utility/renderer processes in the main process; read back by mainProcessDiagnostics().
+  await app
+    .evaluate(({ app: a }) => {
+      const g = globalThis as unknown as { __goneEvents?: unknown[] };
+      g.__goneEvents = [];
+      a.on("child-process-gone", (_e, d) => g.__goneEvents!.push({ kind: "child-process-gone", ...d }));
+      a.on("render-process-gone", (_e, _wc, d) => g.__goneEvents!.push({ kind: "render-process-gone", ...d }));
+    })
+    .catch((error) => mainLog.push(`[helpers] could not install process-gone recorder: ${String(error)}`));
   const window = await app.firstWindow();
   const consoleErrors: string[] = [];
   window.on("console", (msg) => {
@@ -104,6 +113,62 @@ export async function launchGeode(
   await expect(window.locator(".workspace")).toBeVisible({ timeout: 45_000 });
   await window.waitForFunction(() => Boolean((window as unknown as { app?: { commands?: unknown } }).app?.commands));
   return launched;
+}
+
+/**
+ * Main-process view of GPU and window health: GPU feature status and basic GPU info, any child/render process
+ * that went away (type, reason, exit code, name), and each window's visible/minimized/focused flags.
+ */
+export async function mainProcessDiagnostics(launched: Launched): Promise<string> {
+  try {
+    const info = await withTimeout(
+      launched.app.evaluate(async ({ app: a, BrowserWindow }) => {
+        const out: Record<string, unknown> = {};
+        try { out.gpuFeatureStatus = a.getGPUFeatureStatus(); } catch (e) { out.gpuFeatureStatus = `error: ${String(e)}`; }
+        try { out.gpuInfoBasic = await a.getGPUInfo("basic"); } catch (e) { out.gpuInfoBasic = `error: ${String(e)}`; }
+        out.processGone = (globalThis as unknown as { __goneEvents?: unknown[] }).__goneEvents ?? [];
+        out.windows = BrowserWindow.getAllWindows().map((w) => ({ visible: w.isVisible(), minimized: w.isMinimized(), focused: w.isFocused(), bounds: w.getBounds() }));
+        return out;
+      }),
+      10_000,
+      "main process diagnostics"
+    );
+    return JSON.stringify(info);
+  } catch (error) {
+    return `unavailable: ${String(error)}`;
+  }
+}
+
+/** Start collecting long tasks (main-thread blocking >50ms) in the renderer. Call as early as possible. */
+export async function startLongTaskProbe(window: Page): Promise<void> {
+  await window.evaluate(() => {
+    const g = globalThis as unknown as { __longTasks?: number[] };
+    g.__longTasks = [];
+    try {
+      new PerformanceObserver((list) => { for (const entry of list.getEntries()) g.__longTasks!.push(entry.duration); }).observe({ type: "longtask", buffered: true });
+    } catch { /* longtask not supported */ }
+  });
+}
+
+/** Renderer-side health: long-task count/total/max since startLongTaskProbe, visibility, focus. */
+export async function rendererProbeReport(window: Page): Promise<string> {
+  try {
+    const r = await withTimeout(
+      window.evaluate(() => {
+        const tasks = (globalThis as unknown as { __longTasks?: number[] }).__longTasks ?? [];
+        return {
+          longTasks: { count: tasks.length, totalMs: Math.round(tasks.reduce((a, b) => a + b, 0)), maxMs: Math.round(Math.max(0, ...tasks)) },
+          visibilityState: document.visibilityState,
+          hasFocus: document.hasFocus(),
+        };
+      }),
+      5000,
+      "renderer probe"
+    );
+    return JSON.stringify(r);
+  } catch (error) {
+    return `unavailable: ${String(error)}`;
+  }
 }
 
 /** Full-window screenshot into the artifact folder. Never fails a test and cannot hang one. */
@@ -186,6 +251,8 @@ async function dumpDiagnostics(testInfo: TestInfo): Promise<void> {
     // The watcher's own diagnostics (backend, root, first raw events) are always included, never truncated away.
     const watcherLines = launched.mainLog.filter((l) => l.includes("[vault-watcher]"));
     lines.push("vault-watcher diagnostics:", ...(watcherLines.length ? watcherLines.map((l) => `  ${l}`) : ["  (none seen in main-process output)"]));
+    lines.push(`main process health: ${await mainProcessDiagnostics(launched)}`);
+    lines.push(`renderer health: ${await rendererProbeReport(launched.window)}`);
     lines.push("main process output (last 60):", ...launched.mainLog.slice(-60).map((l) => `  ${l}`));
     lines.push("vault tree:", ...listTree(sandbox.vaultDir).map((l) => `  ${l}`));
     for (const f of ["app.json", "workspace.json", "community.json"]) {
