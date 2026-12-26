@@ -745,7 +745,7 @@ export class BaseView implements View {
   }
 
   private rowTargetCurrent(row: FailedBaseRow): boolean {
-    return this.app.vault === row.vault && this.file === row.ownerFile && (this.file?.path ?? null) === row.ownerPath && row.file.path === row.filePath;
+    return this.app.vault === row.vault && this.file === row.ownerFile && (this.file?.path ?? null) === row.ownerPath && row.file.path === row.filePath && this.app.vault.getFileByPath(row.filePath) === row.file;
   }
 
   private async retryFailedRow(row: FailedBaseRow): Promise<void> {
