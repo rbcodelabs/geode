@@ -7,10 +7,11 @@ const writes = (view: object): Write[] => captured.get(view);
 function fixture() {
   const view = Object.create(BaseView.prototype) as any;
   const writes: Write[] = [];
-  const owner = new RenderOwnership().create(view, { recover: failures => view.recoverNativeWrites(failures) });
-  Object.assign(view, { file: { path: "Tasks.base" }, renderOwner: owner, rowFailures: new Map(), retainedNativeFailures: [], rowSubmissionSequence: 0, sourceEdit: null, vaultSwitching: false, sourcePersistsInFlight: new Set(), sourcePersistPaths: new Map(), tableView: { editIdentity: null, acknowledgeEdit: vi.fn() }, setSaveStatus: vi.fn(), runAndRender: vi.fn(), app: { notify: vi.fn(), vault: { read: async () => "---\npriority: 2\n---\nOriginal source\n", modify: vi.fn(() => new Promise<void>((resolve, reject) => writes.push({ resolve, reject }))) } } });
   const file = { path: "A.md" };
-  async function start(path = file, column = "note.priority", text = "9") { const saving = view.editCell(path, column, text); await new Promise(resolve => setImmediate(resolve)); return { saving, write: writes.at(-1)! }; }
+  const index = new Map([[file.path, file]]);
+  const owner = new RenderOwnership().create(view, { recover: failures => view.recoverNativeWrites(failures) });
+  Object.assign(view, { file: { path: "Tasks.base" }, renderOwner: owner, rowFailures: new Map(), retainedNativeFailures: [], rowSubmissionSequence: 0, sourceEdit: null, vaultSwitching: false, sourcePersistsInFlight: new Set(), sourcePersistPaths: new Map(), tableView: { editIdentity: null, acknowledgeEdit: vi.fn() }, setSaveStatus: vi.fn(), runAndRender: vi.fn(), app: { notify: vi.fn(), vault: { getFileByPath: (path: string) => index.get(path), read: async () => "---\npriority: 2\n---\nOriginal source\n", modify: vi.fn(() => new Promise<void>((resolve, reject) => writes.push({ resolve, reject }))) } } });
+  async function start(path = file, column = "note.priority", text = "9") { index.set(path.path, path); const saving = view.editCell(path, column, text); await new Promise(resolve => setImmediate(resolve)); return { saving, write: writes.at(-1)! }; }
   async function fail(path = file, column = "note.priority") { const pending = await start(path, column); pending.write.reject(new Error("disk rejected")); await expect(pending.saving).rejects.toThrow("disk rejected"); }
   captured.set(view, writes);
   return { view, owner, file, start, fail };

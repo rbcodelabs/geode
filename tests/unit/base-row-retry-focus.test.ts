@@ -17,14 +17,15 @@ function fixture() {
   const baseOwner = {}; const make = () => new Element(baseOwner);
   vi.stubGlobal("document", { createElement: make, body: { classList: { contains: () => false } } });
   const view = Object.create(BaseView.prototype) as any;
-  Object.assign(view, { saveStatusEl: make(), sourceEdit: { file: { path: "Note.md" }, columnPath: "note.priority", rawText: "9" }, editCell: vi.fn(async () => {}), tableView: { acknowledgeEdit: vi.fn() }, app: { notify: vi.fn(), vault: { read: async () => "---\npriority: 2\n---\n", modify: async () => { throw new Error("disk rejected"); } } } });
-  return { view, make, baseOwner };
+  const note = { path: "Note.md" };
+  Object.assign(view, { saveStatusEl: make(), sourceEdit: { file: { path: "Note.md" }, columnPath: "note.priority", rawText: "9" }, editCell: vi.fn(async () => {}), tableView: { acknowledgeEdit: vi.fn() }, app: { notify: vi.fn(), vault: { getFileByPath: () => note, read: async () => "---\npriority: 2\n---\n", modify: async () => { throw new Error("disk rejected"); } } } });
+  return { view, make, baseOwner, note };
 }
 it("keeps mouse Retry focus from triggering an ordinary blur submission and retries the latest matching draft", async () => {
-  const { view } = fixture();
+  const { view, note } = fixture();
   Object.assign(view, { file: null, renderOwner: new RenderOwnership().create(view), rowFailures: new Map(), retainedNativeFailures: [], rowSubmissionSequence: 0, sourcePersistsInFlight: new Set(), sourcePersistPaths: new Map() });
   view.editCell = (BaseView.prototype as any).editCell.bind(view);
-  await expect(view.editCell({ path: "Note.md" }, "note.priority", "9")).rejects.toThrow("disk rejected");
+  await expect(view.editCell(note, "note.priority", "9")).rejects.toThrow("disk rejected");
   view.editCell = vi.fn(async () => {});
   const button = view.saveStatusEl.children.find((el: Element) => el.textContent === "Retry Base save");
   expect(button.handlers.pointerdown).toBeTypeOf("function");
